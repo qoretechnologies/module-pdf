@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # Copyright (C) 2026 David Nichols
 # SPDX-License-Identifier: MIT
-"""Prepare pinned PDFium/GN source for an offline Debian package build."""
+"""Prepare pinned PDFium/GN source for a Debian package or a native macOS build."""
 import argparse
 import hashlib
 import io
@@ -26,12 +26,17 @@ def main():
     source.add_argument('--cache', type=Path, help='private source checkout cache; downloads missing revisions')
     source.add_argument('--sources', type=Path, help='existing read-only source checkout with dependency repositories')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--macos', action='store_true',
+                        help='prepare a macOS source tree with bundled FreeType and omit the Debian archive')
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         parser.error('output directory must be empty')
     spec = json.loads((HERE / 'upstream.json').read_text())
+    macos_dependencies = spec.pop('macos_dependencies')
+    if args.macos:
+        spec['upstream']['dependencies'].update(macos_dependencies)
     sources = args.sources.resolve() if args.sources else args.cache.resolve() / 'pdfium'
     dest = output / SOURCE_NAME
     dest.mkdir()
@@ -70,6 +75,9 @@ def main():
     target.write_bytes(data)
     target.chmod(0o644)
     (dest / 'QORE-SOURCE-MANIFEST.json').write_text(json.dumps(spec, indent=2) + '\n')
+    if args.macos:
+        print('Source tree:', dest)
+        return
     archive = output / 'qore-pdfium_148.0.7778+ds.orig.tar.xz'
     subprocess.run(['tar', '--sort=name', '--mtime=2026-09-29 00:00:00Z', '--owner=0', '--group=0',
                     '--numeric-owner', '-cJf', str(archive), SOURCE_NAME], cwd=output, check=True)
