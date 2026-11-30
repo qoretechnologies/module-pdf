@@ -1,0 +1,74 @@
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -127,7 +127,7 @@
+ }
+ 
+ config("pdfium_implementation_config") {
+-  defines = [ "FPDF_IMPLEMENTATION" ]
++  defines = [ "FPDF_IMPLEMENTATION", "FPDF_SHARED" ]
+   visibility = [ ":pdfium_public_headers" ]
+ }
+ 
+@@ -226,8 +226,14 @@
+   ]
+ }
+ 
+-component("pdfium") {
+-  output_name = "pdfium"
++shared_library("pdfium") {
++  output_name = "pdfium-qore148"
++  ldflags = [
++    "-Wl,-exported_symbols_list," +
++        rebase_path("//pdfium-exports.list", root_build_dir),
++    "-Wl,-install_name,@rpath/libpdfium-qore148.dylib",
++  ]
++  inputs = [ "//pdfium-exports.list" ]
+   libs = []
+   configs += [ ":pdfium_strict_config" ]
+   public_configs = [ ":pdfium_public_config" ]
+--- a/public/fpdfview.h
++++ b/public/fpdfview.h
+@@ -203,7 +203,7 @@
+ // Dictionary value types.
+ typedef int FPDF_OBJECT_TYPE;
+ 
+-#if defined(COMPONENT_BUILD)
++#if defined(COMPONENT_BUILD) || defined(FPDF_SHARED)
+ // FPDF_EXPORT should be consistent with |export| in the pdfium_fuzzer
+ // template in testing/fuzzers/BUILD.gn.
+ #if defined(WIN32)
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -629,7 +629,7 @@
+     # https://crbug.com/484082200 for background and https://crrev.com/c/7593035
+     # for discussion.
+     if (!is_wasm) {
+-      cflags += [ "-fno-lifetime-dse" ]
++      # Not supported by Apple clang 21; retain the standard safety checks.
+     }
+ 
+     # TODO(hans): Remove this once Clang generates better optimized debug info
+@@ -1910,7 +1910,7 @@
+       # sanitizer) is enabled, they then do expensive debug like operations. We
+       # want to suppress this behaviour since we want to keep performance costs
+       # as low as possible while having these checks.
+-      "-fsanitize-ignore-for-ubsan-feature=array-bounds",
++      # Not supported by Apple clang 21; retain the standard safety checks.
+ 
+       # Because we've enabled array-bounds sanitizing we also want to suppress
+       # the related warning about "unsafe-buffer-usage-in-static-sized-array",
+@@ -1934,7 +1934,7 @@
+       # sanitizer) is enabled, they then do expensive debug like operations. We
+       # want to suppress this behaviour since we want to keep performance costs
+       # as low as possible while having these checks.
+-      "-fsanitize-ignore-for-ubsan-feature=return",
++      # Not supported by Apple clang 21; retain the standard safety checks.
+     ]
+   }
+ }
+--- /dev/null
++++ b/pdfium-exports.list
+@@ -0,0 +1,3 @@
++_FPDF*
++_FORM_*
++_FSDK_*

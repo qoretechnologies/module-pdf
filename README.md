@@ -18,7 +18,7 @@ and text extraction.
 ## OS Packages
 
 The bundled PoDoFo build requires common graphics/font libraries. Install these
-packages before building. PDFium is optional; there is no MacPorts PDFium port.
+packages before building.
 
 Ubuntu:
 
@@ -57,13 +57,16 @@ sudo dnf install -y \
   libjpeg-turbo-devel libtiff-devel zlib-devel
 ```
 
-MacPorts (no PDFium port available):
+macOS with MacPorts:
 
 ```bash
 sudo port install \
   cmake pkgconfig qpdf freetype openssl3 libxml2 fontconfig libpng \
   libjpeg-turbo tiff zlib
 ```
+
+For the pinned PDFium 148 library on Apple Silicon, follow the
+[macOS source recipe](packaging/pdfium/README.md#macos-arm64).
 
 ## Building
 
@@ -81,7 +84,14 @@ To use the system PoDoFo instead of the bundled source:
 cmake .. -DUSE_BUNDLED_PODOFO=OFF
 ```
 
-To disable PDFium features:
+If CMake cannot find the PDFium headers or library, it warns and builds the
+document provider alone. Page rendering, text extraction and the `render` child
+require PDFium. Configure Qorus builds with `-DREQUIRE_PDFIUM=ON` to catch a
+missing dependency before installation. For an SDK outside the default search
+paths, pass `-DPDFIUM_INCLUDE_DIR=<header-directory>` and
+`-DPDFIUM_LIBRARY=<library-file>`.
+
+To explicitly build with document support only:
 
 ```bash
 cmake .. -DENABLE_PDFIUM=OFF

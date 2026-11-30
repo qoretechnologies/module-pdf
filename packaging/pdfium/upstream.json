@@ -79,6 +79,12 @@
       }
     }
   },
+  "macos_dependencies": {
+    "third_party/freetype/src": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/freetype2.git",
+      "revision": "99b479dc34728936b006679a31e12b8cf432fc55"
+    }
+  },
   "shim": {
     "url": "https://raw.githubusercontent.com/chromium/chromium/148.0.7778.0/tools/generate_shim_headers/generate_shim_headers.py",
     "sha256": "b64f3bc06e74955d1027e3720a2ef14b6203722a5e7fe4c777a6b1051b9744dd"
