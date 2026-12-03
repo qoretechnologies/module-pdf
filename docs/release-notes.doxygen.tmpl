@@ -21,4 +21,7 @@
     - a @ref Qore::Pdf::PdfEditor "PdfEditor" created from data keeps the data that it reads its objects from later;
       it read released memory once the caller released the data
       (<a href="https://github.com/qoretechnologies/module-pdf/issues/13">issue 13</a>)
+    - the module builds with OpenSSL 4, whose \c ASN1_STRING type is opaque, and the bundled PoDoFo frees the
+      OpenSSL objects of its signing code
+      (<a href="https://github.com/qoretechnologies/module-pdf/issues/17">issue 17</a>)
 */

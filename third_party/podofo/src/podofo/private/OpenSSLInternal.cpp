@@ -92,12 +92,16 @@ void ssl::AddSigningCertificateV2(CMS_SignerInfo* signer, const bufferview& hash
 
     unsigned char* buf = nullptr;
     MY_ESS_SIGNING_CERT_V2 certV2{ };
-    ASN1_OCTET_STRING hashstr{ };
-    ASN1_OCTET_STRING_set(&hashstr, (const unsigned char*)hash.data(), (int)hash.size());
+    // ASN1_STRING is opaque in OpenSSL 4, so the hash is allocated by OpenSSL
+    unique_ptr<ASN1_OCTET_STRING, decltype(&ASN1_OCTET_STRING_free)> hashstr(ASN1_OCTET_STRING_new(),
+        ASN1_OCTET_STRING_free);
+    if (hashstr == nullptr
+        || !ASN1_OCTET_STRING_set(hashstr.get(), (const unsigned char*)hash.data(), (int)hash.size()))
+        PODOFO_RAISE_ERROR_INFO(PdfErrorCode::OpenSSLError, "Error ASN1_OCTET_STRING_set");
     MY_ESS_CERT_ID_V2 certIdV2{ };
 
     certIdV2.hash_alg = x509Algor.get();
-    certIdV2.hash = &hashstr;
+    certIdV2.hash = hashstr.get();
     certV2.cert_ids = sk_MY_ESS_CERT_ID_V2_new_null();
     if (!sk_MY_ESS_CERT_ID_V2_push(certV2.cert_ids, &certIdV2))
         PODOFO_RAISE_ERROR_INFO(PdfErrorCode::OpenSSLError, "Unable to add attribute");
@@ -136,13 +140,12 @@ EVP_PKEY* ssl::LoadPrivateKey(const bufferview& input)
 void ssl::cmsAddSigningTime(CMS_SignerInfo* si, const date::sys_seconds& timestamp)
 {
     auto time = chrono::system_clock::to_time_t(timestamp);
-    auto ans1time = X509_time_adj(nullptr, 0, &time);
-    if (CMS_signed_add1_attr_by_NID(si, NID_pkcs9_signingTime,
-        ans1time->type, ans1time, -1) <= 0)
-    {
-        ASN1_TIME_free(ans1time);
+    // CMS_signed_add1_attr_by_NID() copies the time, so it is freed on every path; ASN1_STRING is opaque in
+    // OpenSSL 4, so its type is read with ASN1_STRING_type()
+    unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)> ans1time(X509_time_adj(nullptr, 0, &time), ASN1_TIME_free);
+    if (ans1time == nullptr || CMS_signed_add1_attr_by_NID(si, NID_pkcs9_signingTime,
+        ASN1_STRING_type(ans1time.get()), ans1time.get(), -1) <= 0)
         PODOFO_RAISE_ERROR_INFO(PdfErrorCode::OpenSSLError, "Error setting SigningTime");
-    }
 }
 
 void ssl::DoSign(const bufferview& input, const bufferview& pkey,

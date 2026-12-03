@@ -6,6 +6,8 @@
 #include <podofo/private/PdfDeclarationsPrivate.h>
 #include "OpenSSLInternal.h"
 
+#include <memory>
+
 using namespace std;
 using namespace PoDoFo;
 
@@ -60,11 +62,12 @@ void ssl::ComputeHashToSign(CMS_SignerInfo* si, BIO* chain, bool doWrapDigest, c
     unsigned char hash[EVP_MAX_MD_SIZE];
     unsigned hashlen;
 
-    EVP_MD_CTX* mctx = EVP_MD_CTX_new();
-    if (!cms_DigestAlgorithm_find_ctx(mctx, chain, getDigestAlgorithm(si)))
+    // freed on every path, including the exception that cms_DigestAlgorithm_find_ctx() raises
+    unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> mctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (mctx == nullptr || !cms_DigestAlgorithm_find_ctx(mctx.get(), chain, getDigestAlgorithm(si)))
         goto Error;
 
-    if (EVP_DigestFinal_ex(mctx, hash, &hashlen) <= 0)
+    if (EVP_DigestFinal_ex(mctx.get(), hash, &hashlen) <= 0)
         goto Error;
 
     if (!CMS_signed_add1_attr_by_NID(si, NID_pkcs9_messageDigest,
@@ -149,7 +152,8 @@ void compute_hash_to_sign(CMS_SignerInfo* si, unsigned char hash[], unsigned& ha
     signedAttrs = getSignedAttributesCopy(si);
     len = (unsigned)ASN1_item_i2d((ASN1_VALUE*)signedAttrs, &buf,
         ASN1_ITEM_rptr(CMS_Attributes_Sign));
-    sk_X509_ATTRIBUTE_free(signedAttrs);
+    // the copy owns duplicates of the attributes (X509at_add1_attr())
+    sk_X509_ATTRIBUTE_pop_free(signedAttrs, X509_ATTRIBUTE_free);
     if (buf == nullptr)
         goto Error;
 
@@ -181,7 +185,11 @@ void encode_pkcs1(X509_ALGOR* digestAlg,
     MY_X509_SIG sig;
     X509_ALGOR algor{ };
     ASN1_TYPE parameter{ };
-    ASN1_OCTET_STRING digest{ };
+    // ASN1_STRING is opaque in OpenSSL 4, so the digest is allocated by OpenSSL
+    std::unique_ptr<ASN1_OCTET_STRING, decltype(&ASN1_OCTET_STRING_free)> digest(ASN1_OCTET_STRING_new(),
+        ASN1_OCTET_STRING_free);
+    if (digest == nullptr || !ASN1_OCTET_STRING_set(digest.get(), m, (int)m_len))
+        PODOFO_RAISE_ERROR_INFO(PdfErrorCode::OutOfMemory, "EncodeDigestPKCS1: Out of memory");
     unsigned char* buf = nullptr;
     int len;
 
@@ -192,9 +200,7 @@ void encode_pkcs1(X509_ALGOR* digestAlg,
     parameter.value.ptr = NULL;
     sig.algor->parameter = &parameter;
 
-    sig.digest = &digest;
-    sig.digest->data = const_cast<unsigned char*>(m);
-    sig.digest->length = m_len;
+    sig.digest = digest.get();
 
     // This is the expansion of IMPLEMENT_ASN1_FUNCTIONS
     // NOTE: buf must be a local null pointer otherwise
@@ -248,6 +254,6 @@ STACK_OF(X509_ATTRIBUTE)* getSignedAttributesCopy(CMS_SignerInfo* si)
     return ret;
 
 Error:
-    sk_X509_ATTRIBUTE_free(ret);
+    sk_X509_ATTRIBUTE_pop_free(ret, X509_ATTRIBUTE_free);
     PODOFO_RAISE_ERROR_INFO(PdfErrorCode::OutOfMemory, "GetSignedAttributes: Out of memory");
 }
