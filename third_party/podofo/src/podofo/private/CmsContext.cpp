@@ -192,7 +192,8 @@ void CmsContext::clear()
 
     if (m_databio != nullptr)
     {
-        BIO_free(m_databio);
+        // CMS_dataInit() returns a chain of the digest BIOs and the content BIO
+        BIO_free_all(m_databio);
         m_databio = nullptr;
     }
 
