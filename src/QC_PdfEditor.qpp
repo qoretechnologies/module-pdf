@@ -315,7 +315,7 @@ nothing PdfEditor::drawImageFromData(int page_index, binary image_data, float x,
 //! Draws styled text onto a page
 /**
     @param page_index zero-based page index
-    @param text text string to draw
+    @param text text to draw. LF, CRLF and CR start new lines, with or without word wrapping.
     @param x x coordinate in points (PDF coordinate system, bottom-left origin)
     @param y y coordinate in points (PDF coordinate system, bottom-left origin)
     @param style hash with style options (font, color, align, etc.)

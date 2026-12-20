@@ -14,6 +14,7 @@ class PdfEditingTest inherits QUnit::Test {
     constructor() : Test("PdfEditingTest", "1.0", \ARGV) {
         addTestCase("flattenValues", \flattenValues());
         addTestCase("wrapText", \wrapText());
+        addTestCase("lineBreaks", \lineBreaks());
 
         set_return_value(main());
     }
@@ -62,6 +63,19 @@ class PdfEditingTest inherits QUnit::Test {
             binary data = e.saveToMemory();
             assertEq("Alpha", PdfRenderer::extractTextFromData(data, 0));
             assertEq("éééééé", PdfRenderer::extractTextFromData(data, 1));
+        }
+    }
+
+    lineBreaks() {
+        PdfEditor e(blank());
+        e.drawText(0, "Alpha\nBravo\r\nCharlie\rDelta", 72.0, 560.0);
+        e.drawText(1, "First\r\n\nLast", 72.0, 560.0, <PdfTextStyle>{"max_width": 200.0, "max_height": 28.0});
+        binary data = e.saveToMemory();
+        if (PdfRenderer::isAvailable()) {
+            string text = PdfRenderer::extractTextFromData(data, 0);
+            text =~ s/\r\n/\n/g;
+            assertEq("Alpha\nBravo\nCharlie\nDelta", text);
+            assertEq("First", PdfRenderer::extractTextFromData(data, 1));
         }
     }
 }

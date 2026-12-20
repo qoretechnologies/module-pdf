@@ -500,6 +500,24 @@ void QorePdfEditor::drawImageFromData(int pageIndex, const BinaryNode* imageData
     }
 }
 
+// Split before measuring or encoding. Keep empty lines and whitespace, including
+// a trailing line break, and count a CRLF pair as a single break.
+static std::vector<std::string> splitTextLines(const std::string& text) {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (true) {
+        size_t end = text.find_first_of("\r\n", start);
+        lines.push_back(text.substr(start, end - start));
+        if (end == std::string::npos) {
+            return lines;
+        }
+        start = end + 1;
+        if (text[end] == '\r' && start < text.size() && text[start] == '\n') {
+            ++start;
+        }
+    }
+}
+
 void QorePdfEditor::drawText(int pageIndex, const std::string& text,
                              double x, double y, const QoreHashNode* style,
                              double rotation, double opacity, ExceptionSink* xsink) {
@@ -647,12 +665,14 @@ void QorePdfEditor::drawText(int pageIndex, const std::string& text,
             }
         }
 
-        // Wrap text if max_width is specified
-        std::vector<std::string> lines;
+        auto lines = splitTextLines(text);
         if (maxWidth > 0) {
-            lines = wrapText(text, font, fontSize, painter.TextState, maxWidth);
-        } else {
-            lines.push_back(text);
+            std::vector<std::string> wrapped;
+            for (const auto& line : lines) {
+                auto parts = wrapText(line, font, fontSize, painter.TextState, maxWidth);
+                wrapped.insert(wrapped.end(), parts.begin(), parts.end());
+            }
+            lines.swap(wrapped);
         }
 
         // Calculate total height for vertical alignment
@@ -693,6 +713,11 @@ void QorePdfEditor::drawText(int pageIndex, const std::string& text,
                 break;
             }
 
+            if (line.empty()) {
+                currentY -= lineSpacing;
+                heightUsed += lineSpacing;
+                continue;
+            }
             double lineWidth = font.GetStringLength(line, painter.TextState);
 
             // Apply horizontal alignment
@@ -865,7 +890,7 @@ std::vector<std::string> QorePdfEditor::wrapText(const std::string& text, PoDoFo
     for (size_t i = 0; i <= text.size(); ++i) {
         char c = (i < text.size()) ? text[i] : '\0';
 
-        if (c == ' ' || c == '\n' || c == '\0') {
+        if (c == ' ' || c == '\0') {
             // End of word
             if (!currentWord.empty()) {
                 std::string testLine = currentLine.empty() ? currentWord : (currentLine + " " + currentWord);
@@ -906,19 +931,13 @@ std::vector<std::string> QorePdfEditor::wrapText(const std::string& text, PoDoFo
                 }
                 currentWord.clear();
             }
-
-            // Handle explicit newlines
-            if (c == '\n') {
-                lines.push_back(currentLine);
-                currentLine.clear();
-            }
         } else {
             currentWord += c;
         }
     }
 
     // Add remaining text
-    if (!currentLine.empty()) {
+    if (!currentLine.empty() || lines.empty()) {
         lines.push_back(currentLine);
     }
 
@@ -1476,7 +1495,13 @@ void QorePdfEditor::flattenFormFields(ExceptionSink* xsink) {
                 } else {
                     auto& font = doc->GetFonts().GetStandard14Font(PoDoFo::PdfStandard14FontType::Helvetica);
                     painter.TextState.SetFont(font, 10.0);
-                    painter.DrawText(value, rect.X + 2, rect.Y + rect.Height - 12);
+                    double y = rect.Y + rect.Height - 12;
+                    for (const auto& line : splitTextLines(value)) {
+                        if (!line.empty()) {
+                            painter.DrawText(line, rect.X + 2, y);
+                        }
+                        y -= 12;
+                    }
                 }
                 painter.FinishDrawing();
             }
