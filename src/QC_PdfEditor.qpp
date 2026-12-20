@@ -145,6 +145,12 @@ hashdecl Qore::Pdf::PdfTextStyle {
     //! Enable strikethrough
     *bool strikethrough;
 
+    //! Maximum line width in points. A positive width enables word wrapping.
+    *float max_width;
+
+    //! Maximum text height in points. A positive height omits lines that do not fit.
+    *float max_height;
+
     //! Line height multiplier (default: 1.2)
     *float line_height;
 

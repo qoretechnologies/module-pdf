@@ -883,11 +883,18 @@ std::vector<std::string> QorePdfEditor::wrapText(const std::string& text, PoDoFo
                     if (wordWidth > maxWidth) {
                         // Break word character by character
                         std::string partialWord;
-                        for (char wc : currentWord) {
-                            std::string testPart = partialWord + wc;
+                        // Measure whole UTF-8 code points. A byte prefix is not valid font input.
+                        for (size_t start = 0; start < currentWord.size();) {
+                            size_t end = start + 1;
+                            while (end < currentWord.size() && (currentWord[end] & 0xc0) == 0x80) {
+                                ++end;
+                            }
+                            auto ch = currentWord.substr(start, end - start);
+                            start = end;
+                            std::string testPart = partialWord + ch;
                             if (font.GetStringLength(testPart, state) > maxWidth && !partialWord.empty()) {
                                 lines.push_back(partialWord);
-                                partialWord = std::string(1, wc);
+                                partialWord = ch;
                             } else {
                                 partialWord = testPart;
                             }
