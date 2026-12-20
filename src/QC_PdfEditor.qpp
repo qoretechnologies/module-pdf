@@ -494,7 +494,8 @@ nothing PdfEditor::createFormField(string name, string field_type, int page_inde
 
 //! Flattens form fields, converting them to static content
 /**
-    After flattening, form fields become regular content and are no longer interactive.
+    Draws text, selected combo and list labels, and checked boxes on their pages before removing the fields.
+    Password values are omitted. The static text uses Helvetica and does not reproduce custom widget styling.
 
     @throw PDF-ERROR if document is not loaded
 */

@@ -11,7 +11,7 @@
 %bcond_without docs
 %global _find_debuginfo_dwz_opts %{nil}
 Name: qore-pdf-module
-Version: 1.0.0
+Version: 1.1.0
 Release: 1%{?dist}
 Summary: PDF documents, rendering and data providers for Qore
 License: MIT AND LGPL-2.0-or-later AND Apache-2.0 AND BSD-3-Clause AND BSL-1.0 AND Unicode-DFS-2015

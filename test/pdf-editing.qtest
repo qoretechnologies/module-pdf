@@ -1,0 +1,54 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# test-platform: macos - native PoDoFo, PDFium and qpdf editing
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires FsUtil
+%requires pdf
+
+%exec-class PdfEditingTest
+
+class PdfEditingTest inherits QUnit::Test {
+    constructor() : Test("PdfEditingTest", "1.0", \ARGV) {
+        addTestCase("flattenValues", \flattenValues());
+
+        set_return_value(main());
+    }
+
+    private binary blank() {
+        PdfWriter writer();
+        writer.addBlankPage(612.0, 792.0);
+        writer.addBlankPage(612.0, 792.0);
+        return writer.saveToMemory();
+    }
+
+    flattenValues() {
+        if (!PdfRenderer::isAvailable()) {
+            testSkip("PDFium required for extraction");
+        }
+        foreach bool reload in (False, True) {
+            PdfEditor e(blank());
+            e.createFormField("name", "text", 0, 72.0, 560.0, 200.0, 20.0);
+            e.setFormFieldValue("name", "Ada");
+            e.createFormField("city", "text", 1, 84.0, 420.0, 200.0, 20.0);
+            e.setFormFieldValue("city", "Paris");
+            if (reload) {
+                e = new PdfEditor(e.saveToMemory());
+            }
+            e.flattenFormFields();
+            binary data = e.saveToMemory();
+            PdfEditor saved(data);
+            assertEq((), saved.getFormFields());
+            assertEq("Ada", PdfRenderer::extractTextFromData(data, 0));
+            assertEq("Paris", PdfRenderer::extractTextFromData(data, 1));
+        }
+        PdfEditor choices(blank());
+        choices.createFormField("country", "combo", 0, 100.0, 600.0, 150.0, 25.0,
+            {"options": ("France", "Italy")});
+        choices.setFormFieldValue("country", 1);
+        choices.flattenFormFields();
+        assertEq("Italy", PdfRenderer::extractTextFromData(choices.saveToMemory(), 0));
+    }
+}
