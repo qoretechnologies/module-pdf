@@ -15,6 +15,7 @@ class PdfEditingTest inherits QUnit::Test {
         addTestCase("flattenValues", \flattenValues());
         addTestCase("wrapText", \wrapText());
         addTestCase("lineBreaks", \lineBreaks());
+        addTestCase("mergeForms", \mergeForms());
 
         set_return_value(main());
     }
@@ -77,5 +78,37 @@ class PdfEditingTest inherits QUnit::Test {
             assertEq("Alpha\nBravo\nCharlie\nDelta", text);
             assertEq("First", PdfRenderer::extractTextFromData(data, 1));
         }
+    }
+
+    mergeForms() {
+        string dir = make_tmp_dir();
+        on_exit rmdir(dir);
+        list<string> paths;
+        on_exit {
+            foreach string path in (paths) {
+                unlink(path);
+            }
+        }
+        foreach string name in ("One", "Two") {
+            string path = dir + "/" + name + ".pdf";
+            paths += path;
+            PdfWriter writer();
+            writer.addBlankPage(612.0, 792.0);
+            writer.setMetadata(<PdfMetadata>{"title": name});
+            PdfEditor e(writer.saveToMemory());
+            e.createFormField("name", "text", 0, 72.0, 560.0, 200.0, 20.0);
+            e.setFormFieldValue("name", name);
+            e.save(path);
+        }
+        PdfDocument merged = PdfDocument::merge(paths);
+        binary data = merged.toData();
+        PdfDocument saved(data);
+        assertEq("One", saved.metadata().title);
+        PdfEditor editor(data);
+        list<hash<auto>> fields = editor.getFormFields();
+        assertEq(2, fields.size());
+        assertTrue(fields[0].name != fields[1].name);
+        assertEq("One", fields[0].value);
+        assertEq("Two", fields[1].value);
     }
 }
