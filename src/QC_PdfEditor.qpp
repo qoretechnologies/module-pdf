@@ -419,7 +419,7 @@ static hash<auto> PdfEditor::getImageDimensionsFromData(binary data) [flags=NAME
     - \c options: list of strings (for combo/list)
     - \c read_only: boolean
     - \c required: boolean
-    - \c rect: hash with x, y, width, height
+    - \c rect: hash with x, y, width, height in points for the first widget in page order, omitted for fields without a page widget
 
     @throw PDF-ERROR if document is not loaded
 */
@@ -671,7 +671,7 @@ nothing PdfEditor::signDocument(string field_name, binary certificate, binary pr
     - \c location: signing location (if signed)
     - \c signer_name: signer name (if signed)
     - \c date: signing date (if signed)
-    - \c rect: hash with x, y, width, height
+    - \c rect: hash with x, y, width, height in points for the first widget in page order, omitted for fields without a page widget
 
     @throw PDF-ERROR if document is not loaded
 */

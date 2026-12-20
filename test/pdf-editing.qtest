@@ -16,6 +16,7 @@ class PdfEditingTest inherits QUnit::Test {
         addTestCase("wrapText", \wrapText());
         addTestCase("lineBreaks", \lineBreaks());
         addTestCase("mergeForms", \mergeForms());
+        addTestCase("fieldRect", \fieldRect());
 
         set_return_value(main());
     }
@@ -110,5 +111,29 @@ class PdfEditingTest inherits QUnit::Test {
         assertTrue(fields[0].name != fields[1].name);
         assertEq("One", fields[0].value);
         assertEq("Two", fields[1].value);
+    }
+
+    fieldRect() {
+        PdfEditor e(blank());
+        e.createFormField("name", "text", 1, 72.5, 560.0, 200.0, 20.0);
+        e.createFormField("flag", "checkbox", 0, 10.0, 25.0, 12.0, 12.0);
+        foreach PdfEditor editor in (e, new PdfEditor(e.saveToMemory())) {
+            list<hash<auto>> fields = editor.getFormFields();
+            assertEq({"x": 72.5, "y": 560.0, "width": 200.0, "height": 20.0}, fields[0].rect);
+            assertEq({"x": 10.0, "y": 25.0, "width": 12.0, "height": 12.0}, fields[1].rect);
+        }
+
+        # Repeated names use one parent field with a widget on each page.
+        PdfEditor saved(get_script_dir() + "/fixtures/repeated-field.pdf");
+        list<hash<auto>> fields = saved.getFormFields();
+        assertEq(1, fields.size());
+        assertEq(72.0, fields[0].rect.x);
+        assertEq("Ada", fields[0].value);
+        saved.flattenFormFields();
+        if (PdfRenderer::isAvailable()) {
+            binary data = saved.saveToMemory();
+            assertEq("Ada", PdfRenderer::extractTextFromData(data, 0));
+            assertEq("Ada", PdfRenderer::extractTextFromData(data, 1));
+        }
     }
 }

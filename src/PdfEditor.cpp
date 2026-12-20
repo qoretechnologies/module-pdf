@@ -1027,6 +1027,7 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
 
         PoDoFo::PdfAcroForm& acroForm = doc->GetOrCreateAcroForm();
 
+        auto widgets = collectFieldWidgets(*doc);
         for (auto* field : acroForm) {
             if (!field) {
                 continue;
@@ -1044,6 +1045,8 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
             fieldInfo->setKeyValue("read_only", field->IsReadOnly(), xsink);
             fieldInfo->setKeyValue("required", field->IsRequired(), xsink);
 
+            auto& placements = widgets[field->GetObject().GetIndirectReference()];
+            field = terminalField(field, placements);
             // Get field value based on type
             switch (fieldType) {
                 case PoDoFo::PdfFieldType::TextBox: {
@@ -1119,9 +1122,8 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
                     break;
             }
 
-            // Try to get rectangle information from the widget
-            if (auto* widget = field->GetWidget()) {
-                PoDoFo::Rect rect = widget->GetRect();
+            if (!placements.empty()) {
+                PoDoFo::Rect rect = placements.front()->GetRect();
                 ReferenceHolder<QoreHashNode> rectInfo(new QoreHashNode(autoTypeInfo), xsink);
                 rectInfo->setKeyValue("x", rect.X, xsink);
                 rectInfo->setKeyValue("y", rect.Y, xsink);
