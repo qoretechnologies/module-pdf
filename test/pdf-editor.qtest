@@ -61,6 +61,7 @@ public class PdfEditorTest inherits QUnit::Test {
         addTestCase("PdfEditor basic tests", \editorBasicTest());
         addTestCase("PdfEditor draw image tests", \editorDrawImageTest());
         addTestCase("PdfEditor draw text tests", \editorDrawTextTest());
+        addTestCase("PdfEditor content stream separators", \contentStreamSeparatorsTest());
         addTestCase("PdfEditor save to memory tests", \editorSaveToMemoryTest());
         addTestCase("Data provider add-image tests", \dataProviderAddImageTest());
         addTestCase("Data provider add-text tests", \dataProviderAddTextTest());
@@ -188,6 +189,73 @@ public class PdfEditorTest inherits QUnit::Test {
 
         editor.save(outPdf);
         assertEq(True, is_file(outPdf), "PDF with text saved");
+    }
+
+    #! the content streams of a page are read as if they were one, so an operator must not run into the next stream's
+    contentStreamSeparatorsTest() {
+        # each drawing adds a stream, and puts the earlier ones into one
+        PdfWriter writer();
+        writer.addBlankPage();
+        PdfEditor editor(writer.saveToMemory());
+        map editor.drawText(0, "line " + $1, 72, 700 - $1 * 20), (1, 2, 3);
+        list<string> streams = getContentStreams(editor.saveToMemory());
+        assertEq(2, streams.size());
+        string content = foldl $1 + $2, streams;
+        assertEq(3, (content =~ x/(\bBT\b)/g).size());
+        assertFalse(content =~ /Qq/, content);
+        assertTrue(content =~ /Q\s+q/, content);
+
+        # a document of another program, whose streams end without white space
+        editor = new PdfEditor(makePdf(("q 1 0 0 1 9 9 cm Q", "q 1 0 0 1 8 8 cm Q")));
+        editor.drawText(0, "added", 72, 700);
+        content = foldl $1 + $2, getContentStreams(editor.saveToMemory());
+        assertFalse(content =~ /Qq/, content);
+        assertTrue(content =~ /9 9 cm Q\s+q 1 0 0 1 8 8 cm Q\s/, content);
+        assertTrue(content =~ /\bBT\b/, content);
+    }
+
+    #! returns the page content streams of a document, which are those with graphics state operators, in file order
+    private static list<string> getContentStreams(binary pdf) {
+        # one character for each byte
+        string text = pdf.toString("ISO-8859-1");
+        list<string> rv();
+        int pos = 0;
+        while ((int start = text.find("stream\n", pos)) >= 0) {
+            start += "stream\n".size();
+            int end = text.find("\nendstream", start);
+            binary data = pdf.substr(start, end - start);
+            pos = end + "\nendstream".size();
+            string content;
+            try {
+                content = uncompress_to_binary(data).toString("ISO-8859-1");
+            } catch (hash<ExceptionInfo> ex) {
+                # not a compressed stream
+                content = data.toString("ISO-8859-1");
+            }
+            if (content =~ /^q\s/) {
+                rv += content;
+            }
+        }
+        return rv;
+    }
+
+    #! returns a document with one page that has the given content streams
+    private static binary makePdf(list<string> contents) {
+        list<string> objects = (
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            sprintf("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>/Contents[%s]>>",
+                (foldl $1 + " " + $2, (map sprintf("%d 0 R", $# + 4), contents))),
+        );
+        map objects += sprintf("<</Length %d>>stream\n%s\nendstream", $1.size(), $1), contents;
+        string pdf = "%PDF-1.4\n";
+        string xref = sprintf("xref\n0 %d\n0000000000 65535 f \n", objects.size() + 1);
+        foreach string obj in (objects) {
+            xref += sprintf("%010d 00000 n \n", pdf.size());
+            pdf += sprintf("%d 0 obj\n%s\nendobj\n", $# + 1, obj);
+        }
+        return binary(sprintf("%s%strailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n", pdf, xref,
+            objects.size() + 1, pdf.size()));
     }
 
     editorSaveToMemoryTest() {
