@@ -105,8 +105,9 @@ PdfObjectStream & PdfContents::CreateStreamForAppending(PdfStreamAppendFlags fla
             auto output = stream.GetOutputStream();
             output.Write("q\n");
             output.Write(buffer);
+            // Qore: end the line, as the next stream's first operator follows it
             // TODO: Avoid adding useless \n prior Q
-            output.Write("\nQ");
+            output.Write("\nQ\n");
         }
     }
 
@@ -126,7 +127,13 @@ void PdfContents::copyTo(OutputStream& stream, const PdfArray& arr) const
         const PdfObjectStream* objStream;
         auto streamObj = arr.FindAt(i);
         if (streamObj != nullptr && (objStream = streamObj->GetStream()) != nullptr)
+        {
+            // Qore: the streams are divided between tokens, and need not begin
+            // or end with white space, so that tokens would join without it
+            if (i != 0)
+                stream.Write("\n");
             objStream->CopyTo(stream);
+        }
     }
 }
 

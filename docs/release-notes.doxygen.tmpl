@@ -24,4 +24,6 @@
     - the module builds with OpenSSL 4, whose \c ASN1_STRING type is opaque, and the bundled PoDoFo frees the
       OpenSSL objects of its signing code
       (<a href="https://github.com/qoretechnologies/module-pdf/issues/17">issue 17</a>)
+    - drawing on a page that already has content separates the page's content streams, so that the last operator of one
+      no longer joins the first operator of the next (<tt>Qq</tt>), which some readers reported as a syntax error
 */
