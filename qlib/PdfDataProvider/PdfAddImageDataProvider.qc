@@ -72,13 +72,6 @@ public class PdfAddImageDataProvider inherits AbstractDataProvider {
         @debug("adding images: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        # Load the document
-        PdfEditor editor = PdfActionBase::loadEditor(request);
-        int page_count = editor.pageCount();
-
-        # Determine pages to modify
-        list<int> pages_to_modify = getTargetPages(request.page_selection, page_count);
-
         # Get image placements
         list<hash<auto>> placements = ();
         if (request.image) {
@@ -92,49 +85,49 @@ public class PdfAddImageDataProvider inherits AbstractDataProvider {
             throw "PDF-ERROR", "either image or placements must be specified";
         }
 
-        # Validate image paths exist before processing
+        # Validate all placements (missing, unreadable, or damaged images and positions) before modifying any page
         foreach hash<auto> placement in (placements) {
-            if (placement.image_path && !is_file(placement.image_path)) {
-                throw "PDF-ERROR", sprintf("image file not found: %s", placement.image_path);
-            }
-            if (!placement.image_path && !placement.image_data) {
-                throw "PDF-ERROR", "each placement must have either image_path or image_data";
-            }
+            PdfActionBase::validateImageSpec(placement);
+            PdfActionBase::validatePosition(placement.position);
         }
+
+        # Load the document
+        PdfEditor editor = PdfActionBase::loadEditor(request);
+        int page_count = editor.pageCount();
+        bool skip_page_errors = request.skip_page_errors ?? False;
 
         # Track modifications
         int images_added = 0;
         hash<string, bool> modified_pages;
         list<string> warnings = ();
 
+        # Determine and validate target pages before modifying any page
+        list<int> pages_to_modify = PdfActionBase::resolvePageSelection(request.page_selection, page_count, (0,),
+            skip_page_errors, \warnings);
+
         # Process each page
         foreach int page_index in (pages_to_modify) {
-            if (page_index < 0 || page_index >= page_count) {
-                push warnings, sprintf("Skipping invalid page index %d", page_index);
-                continue;
-            }
-
-            hash<auto> page_dims = editor.getPageDimensions(page_index);
-            float page_width = page_dims.width;
-            float page_height = page_dims.height;
-
             foreach hash<auto> placement in (placements) {
                 try {
-                    drawImageOnPage(editor, page_index, placement, page_width, page_height);
+                    hash<auto> page_dims = editor.getPageDimensions(page_index);
+                    drawImageOnPage(editor, page_index, placement, page_dims.width, page_dims.height);
                     images_added++;
                     modified_pages{page_index.toString()} = True;
                 } catch (hash<ExceptionInfo> ex) {
+                    if (!skip_page_errors) {
+                        rethrow;
+                    }
                     push warnings, sprintf("Failed to draw image on page %d: %s", page_index, ex.desc);
                 }
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one image was drawn
         hash<PdfAddImageResponse> response();
-        response.success = True;
-        response += output;
+        response.success = images_added > 0;
+        if (images_added > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.page_count = page_count;
         response.pages_modified = modified_pages.size();
         response.images_added = images_added;

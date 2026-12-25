@@ -125,6 +125,12 @@ string sub helper(string what, string path, binary data) {
             case \"save\":
                 PdfActionBase::saveEditorOutput(new PdfEditor(data), {\"output_path\": path});
                 break;
+            case \"validate_image\":
+                PdfActionBase::validateImageSpec({\"image_path\": path});
+                break;
+            case \"validate_font\":
+                PdfActionBase::validateFontSpec({\"font_path\": path});
+                break;
             default:
                 throw \"TEST-ERROR\", what;
         }
@@ -403,6 +409,18 @@ string sub lent_call(object obj, string method, softlist<auto> args) {
             assertEq("ok", getProgram("unrestricted", mode).callFunction("helper", h[0], h[1], pdf_data),
                 "unrestricted helper " + desc);
             reset();
+        }
+        # validateImageSpec() and validateFontSpec() must refuse both existing and missing paths identically for
+        # restricted callers (qore#10096) so PO_NO_FILESYSTEM / sandbox code cannot probe file existence
+        string missing_path = dir + "/no-such-file.bin";
+        foreach list<string> h in (("validate_image", image), ("validate_image", missing_path),
+                ("validate_font", font), ("validate_font", missing_path)) {
+            string suffix = h[1] == missing_path ? "missing" : "exists";
+            assertEq("PERMISSION-DENIED", getProgram("nofs", mode).callFunction("helper", h[0], h[1], pdf_data),
+                sprintf("nofs %s (%s) %s", h[0], suffix, mode));
+            assertEq("FILESYSTEM-ACCESS-DENIED",
+                getProgram("sandbox", mode).callFunction("helper", h[0], h[1], pdf_data),
+                sprintf("sandbox %s (%s) %s", h[0], suffix, mode));
         }
     }
 

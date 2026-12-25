@@ -90,12 +90,14 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
                 wm_type, valid_types);
         }
 
-        if (wm_type == PdfWatermarkType::Text && !request.watermark.text) {
-            throw "PDF-ERROR", "text is required for text watermarks";
-        }
-
-        if (wm_type == PdfWatermarkType::Image && !request.watermark.image_path && !request.watermark.image_data) {
-            throw "PDF-ERROR", "image_path or image_data is required for image watermarks";
+        if (wm_type == PdfWatermarkType::Text) {
+            if (!request.watermark.text) {
+                throw "PDF-ERROR", "text is required for text watermarks";
+            }
+            PdfActionBase::validateFontSpec(request.watermark.font);
+            PdfActionBase::validateColorSpec(request.watermark.color);
+        } else {
+            PdfActionBase::validateImageSpec(request.watermark);
         }
 
         # Validate watermark position
@@ -128,18 +130,13 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
         # Load the document
         PdfEditor editor = PdfActionBase::loadEditor(request);
         int page_count = editor.pageCount();
-
-        # Determine pages to modify (default: all pages for watermarks)
-        list<int> pages_to_modify;
-        if (request.page_selection) {
-            pages_to_modify = getTargetPages(request.page_selection, page_count);
-        } else {
-            pages_to_modify = range(page_count);
-        }
+        bool skip_page_errors = request.skip_page_errors ?? False;
 
         # Track modifications
         int pages_watermarked = 0;
         list<string> warnings = ();
+        list<int> pages_to_modify = PdfActionBase::resolvePageSelection(request.page_selection, page_count,
+            range(page_count), skip_page_errors, \warnings);
 
         # Check layer setting - background layer requires complex PDF manipulation
         # that is not yet fully implemented
@@ -151,33 +148,28 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
 
         # Process each page
         foreach int page_index in (pages_to_modify) {
-            if (page_index < 0 || page_index >= page_count) {
-                push warnings, sprintf("Skipping invalid page index %d", page_index);
-                continue;
-            }
-
-            hash<auto> page_dims = editor.getPageDimensions(page_index);
-            float page_width = page_dims.width;
-            float page_height = page_dims.height;
-
             try {
+                hash<auto> page_dims = editor.getPageDimensions(page_index);
                 if (wm_type == PdfWatermarkType::Text) {
-                    drawTextWatermark(editor, page_index, request.watermark, page_width, page_height);
+                    drawTextWatermark(editor, page_index, request.watermark, page_dims.width, page_dims.height);
                 } else {
-                    drawImageWatermark(editor, page_index, request.watermark, page_width, page_height);
+                    drawImageWatermark(editor, page_index, request.watermark, page_dims.width, page_dims.height);
                 }
                 pages_watermarked++;
             } catch (hash<ExceptionInfo> ex) {
+                if (!skip_page_errors) {
+                    rethrow;
+                }
                 push warnings, sprintf("Failed to add watermark on page %d: %s", page_index, ex.desc);
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one page was watermarked
         hash<PdfAddWatermarkResponse> response();
-        response.success = True;
-        response += output;
+        response.success = pages_watermarked > 0;
+        if (pages_watermarked > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.page_count = page_count;
         response.pages_watermarked = pages_watermarked;
         response.warnings = warnings ? warnings : NOTHING;
