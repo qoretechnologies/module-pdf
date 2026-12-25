@@ -426,5 +426,117 @@ public class PdfActionBase inherits AbstractDataProvider {
         f.open2(path, O_CREAT | O_WRONLY | O_TRUNC);
         f.write(data);
     }
+
+    #! Validates an image specification (image_path or image_data) before modifying any page
+    /** @return the image dimensions hash (\c width, \c height)
+        @throw PDF-ERROR missing, unreadable, or damaged image
+    */
+    static hash<auto> validateImageSpec(hash<auto> spec) {
+        if (spec.image_path) {
+            if (!is_file(spec.image_path)) {
+                throw "PDF-ERROR", sprintf("image file not found: %s", spec.image_path);
+            }
+            return PdfEditor::getImageDimensions(spec.image_path);
+        }
+        if (spec.image_data) {
+            return PdfEditor::getImageDimensionsFromData(spec.image_data);
+        }
+        throw "PDF-ERROR", "image_path or image_data is required";
+    }
+
+    #! Validates a font specification (structure and font_path readability) before modifying any page
+    /** @throw PDF-ERROR invalid font specification or missing/unreadable font file
+    */
+    static validateFontSpec(*hash<auto> font) {
+        if (!font) {
+            return;
+        }
+        hash<Qore::Pdf::PdfFontSpec> spec = cast<hash<Qore::Pdf::PdfFontSpec>>(font);
+        if (spec.font_path.val()) {
+            if (!is_file(spec.font_path)) {
+                throw "PDF-ERROR", sprintf("font file not found: %s", spec.font_path);
+            }
+            try {
+                ReadOnlyFile f(spec.font_path);
+            } catch (hash<ExceptionInfo> ex) {
+                throw "PDF-ERROR", sprintf("cannot read font file %y: %s", spec.font_path, ex.desc);
+            }
+        }
+    }
+
+    #! Validates a position specification (preset, origin, position_mode) before modifying any page
+    /** @throw PDF-ERROR invalid preset, origin, or position_mode
+    */
+    static validatePosition(*hash<auto> pos) {
+        if (!pos) {
+            return;
+        }
+        if (pos.preset) {
+            list<string> valid_presets = (
+                PdfPresetPosition::Center,
+                PdfPresetPosition::TopLeft,
+                PdfPresetPosition::TopRight,
+                PdfPresetPosition::BottomLeft,
+                PdfPresetPosition::BottomRight,
+                PdfPresetPosition::TopCenter,
+                PdfPresetPosition::BottomCenter,
+            );
+            if (!inlist(pos.preset, valid_presets)) {
+                throw "PDF-ERROR", sprintf("invalid preset position %y; allowed values: %y",
+                    pos.preset, valid_presets);
+            }
+        }
+        if (pos.origin) {
+            list<string> valid_origins = (
+                PdfPositionOrigin::TopLeft,
+                PdfPositionOrigin::BottomLeft,
+            );
+            if (!inlist(pos.origin, valid_origins)) {
+                throw "PDF-ERROR", sprintf("invalid origin %y; allowed values: %y",
+                    pos.origin, valid_origins);
+            }
+        }
+        if (pos.position_mode) {
+            list<string> valid_modes = (
+                PdfPositionMode::Absolute,
+                PdfPositionMode::Percentage,
+            );
+            if (!inlist(pos.position_mode, valid_modes)) {
+                throw "PDF-ERROR", sprintf("invalid position_mode %y; allowed values: %y",
+                    pos.position_mode, valid_modes);
+            }
+        }
+    }
+
+    #! Validates a single 0-based page index against the document page count
+    /** @throw PDF-ERROR page index is outside 0..page_count-1
+    */
+    static validatePageIndex(int page_index, int page_count) {
+        if (page_index < 0 || page_index >= page_count) {
+            throw "PDF-ERROR", sprintf("page index %d out of range (document has %d page%s)",
+                page_index, page_count, page_count == 1 ? "" : "s");
+        }
+    }
+
+    #! Validates a list of target page indices with one consistent rule across all actions
+    /** When \a skip_page_errors is @ref False (default), any out-of-range page index raises \c PDF-ERROR before any
+        page is modified.  When \a skip_page_errors is @ref True, out-of-range page indices are skipped and recorded in
+        \a warnings.
+    */
+    static list<int> resolveTargetPages(list<int> pages, int page_count, bool skip_page_errors,
+            reference<list<string>> warnings) {
+        list<int> valid = ();
+        foreach int page_index in (pages) {
+            if (page_index < 0 || page_index >= page_count) {
+                if (!skip_page_errors) {
+                    PdfActionBase::validatePageIndex(page_index, page_count);
+                }
+                push warnings, sprintf("Skipping invalid page index %d", page_index);
+                continue;
+            }
+            push valid, page_index;
+        }
+        return valid;
+    }
 }
 }

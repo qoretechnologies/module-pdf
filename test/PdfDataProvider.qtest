@@ -73,6 +73,7 @@ public class PdfDataProviderTest inherits QUnit::Test {
         addTestCase("Encryption info of data", \encryptionInfoDataTest());
         addTestCase("Overwrite temporary files", \overwriteTempFileTest());
         addTestCase("Split of data", \splitDataTest());
+        addTestCase("Drawing and field error handling (qore#10096)", \drawingErrorHandlingTest());
 
         set_return_value(main());
     }
@@ -141,15 +142,12 @@ public class PdfDataProviderTest inherits QUnit::Test {
         });
         assertEq(NOTHING, response.warnings, "watermark without size: no warnings");
         assertEq(1, response.pages_watermarked, "watermark without size: the page is watermarked");
-        # a font with an unknown key is not a font specification
-        response = dp.doRequest({
+        # a font with an unknown key is not a font specification (qore#10096: raised before modifying any page)
+        assertThrows("HASHDECL-INIT-ERROR", \dp.doRequest(), ({
             "data": pdf,
             "return_data": True,
             "watermark": {"text": "DRAFT", "font": {"no_such_key": 1}},
-        });
-        assertEq(0, response.pages_watermarked, "watermark with an invalid font: nothing watermarked");
-        assertRegex("^Failed to add watermark on page 0", response.warnings[0],
-            "watermark with an invalid font: warning");
+        },), "watermark with an invalid font raises HASHDECL-INIT-ERROR");
 
     }
 
@@ -178,14 +176,12 @@ public class PdfDataProviderTest inherits QUnit::Test {
         });
         assertEq(NOTHING, response.warnings, "signature field with defaults: no warnings");
         assertEq(1, response.fields_added, "signature field with defaults: the field is added");
-        # a color with an unknown key is not a color
-        response = dp.doRequest({
+        # a color with an unknown key is not a color (qore#10096: raised before modifying any page)
+        assertThrows("HASHDECL-INIT-ERROR", \dp.doRequest(), ({
             "data": pdf,
             "return_data": True,
             "signature": {"label": "Signature", "draw_line": True, "line_color": {"no_such_key": 1}},
-        });
-        assertEq(0, response.fields_added, "signature field with an invalid color: nothing added");
-        assertTrue(response.warnings.size() > 0, "signature field with an invalid color: warning");
+        },), "signature field with an invalid color raises HASHDECL-INIT-ERROR");
     }
 
     #! a document without form fields has empty form data (issue #10)
@@ -287,6 +283,213 @@ public class PdfDataProviderTest inherits QUnit::Test {
         PdfDocument doc(data);
         assertEq((dir + "/q1.pdf", dir + "/q2.pdf"), doc.splitTo(dir, "q"), "splitTo()");
         assertThrows("PDF-ERROR", \doc.splitTo(), "", "splitTo() without a directory");
+    }
+
+    drawingErrorHandlingTest() {
+        # Create a 2-page PDF in memory
+        binary pdf_data = getDocumentProvider("create").doRequest({
+            "page_count": 2,
+            "return_data": True,
+        }).data;
+
+        # Create a damaged image file and a corrupt font file under testDir
+        string damaged_img = testDir + "/damaged.png";
+        File f1();
+        f1.open2(damaged_img, O_CREAT | O_WRONLY | O_TRUNC);
+        f1.write(binary("not a valid png image"));
+        f1.close();
+
+        string corrupt_font = testDir + "/corrupt.ttf";
+        File f2();
+        f2.open2(corrupt_font, O_CREAT | O_WRONLY | O_TRUNC);
+        f2.write(binary("not a valid truetype font"));
+        f2.close();
+
+        string missing_img = testDir + "/no-such-image.png";
+        string missing_font = testDir + "/no-such-font.ttf";
+        string out_not_created = testDir + "/should-not-be-written.pdf";
+
+        # 1. Missing image: raised before modifying any page or writing output
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "output_path": out_not_created,
+                "watermark": {"type": "image", "image_path": missing_img},
+            });
+        }, NOTHING, "add-watermark raises on missing image_path");
+        assertFalse(is_file(out_not_created), "output file not written on missing image error");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-image").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "image": {"image_path": missing_img},
+            });
+        }, NOTHING, "add-image raises on missing image_path");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-signature-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "signature": {"image_path": missing_img},
+            });
+        }, NOTHING, "add-signature-field raises on missing image_path");
+
+        # 2. Missing font and corrupt font: raised before saving
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-text").doRequest({
+                "data": pdf_data,
+                "output_path": out_not_created,
+                "text": {"text": "Hello", "style": {"font": {"font_path": missing_font, "size": 12}}},
+            });
+        }, NOTHING, "add-text raises on missing font_path");
+        assertFalse(is_file(out_not_created), "output file not written on missing font error");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "watermark": {"type": "text", "text": "DRAFT", "font": {"font_path": missing_font, "size": 24}},
+            });
+        }, NOTHING, "add-watermark raises on missing font_path");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-signature-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "signature": {"label": "Sign", "label_font": {"font_path": missing_font, "size": 10}},
+            });
+        }, NOTHING, "add-signature-field raises on missing label_font.font_path");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-text").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "text": {"text": "Hello", "style": {"font": {"font_path": corrupt_font, "size": 12}}},
+            });
+        }, NOTHING, "add-text raises on corrupt font file");
+
+        # 3. Damaged image (both image_data and image_path): raised even when skip_page_errors is True
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-image").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "skip_page_errors": True,
+                "image": {"image_data": binary("damaged image bytes")},
+            });
+        }, NOTHING, "add-image raises on damaged image_data even with skip_page_errors");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-image").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "image": {"image_path": damaged_img},
+            });
+        }, NOTHING, "add-image raises on damaged image_path");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "skip_page_errors": True,
+                "watermark": {"type": "image", "image_data": binary("damaged image bytes")},
+            });
+        }, NOTHING, "add-watermark raises on damaged image_data even with skip_page_errors");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-signature-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "signature": {"image_data": binary("damaged image bytes")},
+            });
+        }, NOTHING, "add-signature-field raises on damaged image_data");
+
+        # 4. Page index outside document: consistent rule across all actions
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "watermark": {"type": "text", "text": "DRAFT"},
+                "page_selection": {"pages": (99,)},
+            });
+        }, NOTHING, "add-watermark raises on out-of-range page by default");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-text").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "text": {"text": "Hello"},
+                "page_selection": {"pages": (0, 99)},
+            });
+        }, NOTHING, "add-text raises on out-of-range page by default");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-signature-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "signature": {"draw_line": True},
+                "page_selection": {"pages": (-1,)},
+            });
+        }, NOTHING, "add-signature-field raises on negative page index by default");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("create-signature-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "field": {"name": "sig1", "page": 99, "x": 10, "y": 10, "width": 100, "height": 50},
+            });
+        }, NOTHING, "create-signature-field raises on out-of-range page");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("create-form-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "field": {"name": "f1", "type": "text", "page": 99, "x": 10, "y": 10, "width": 100, "height": 20},
+            });
+        }, NOTHING, "create-form-field raises on out-of-range page");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("create-form-field").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "field": {"name": "f1", "type": "bogus_type", "page": 0, "x": 10, "y": 10, "width": 100, "height": 20},
+            });
+        }, NOTHING, "create-form-field raises on unknown field type");
+
+        # 5. skip_page_errors: True
+        # 5a. All pages invalid -> nothing drawn -> success MUST be False
+        hash<auto> r_none = getDocumentProvider("add-watermark").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "watermark": {"type": "text", "text": "DRAFT"},
+            "page_selection": {"pages": (99,)},
+        });
+        assertFalse(r_none.success, "add-watermark with skip_page_errors and 0 pages drawn returns success: False");
+        assertEq(0, r_none.pages_watermarked);
+        assertEq(1, r_none.warnings.size());
+
+        hash<auto> r_text_none = getDocumentProvider("add-text").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "text": {"text": "Hello"},
+            "page_selection": {"pages": (99,)},
+        });
+        assertFalse(r_text_none.success, "add-text with skip_page_errors and 0 blocks drawn returns success: False");
+        assertEq(0, r_text_none.text_blocks_added);
+
+        # 5b. Mix of valid and invalid pages with skip_page_errors: True -> valid page drawn, warning for invalid
+        hash<auto> r_partial = getDocumentProvider("add-watermark").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "watermark": {"type": "text", "text": "DRAFT"},
+            "page_selection": {"pages": (0, 99)},
+        });
+        assertTrue(r_partial.success, "add-watermark with skip_page_errors succeeds when at least one page drawn");
+        assertEq(1, r_partial.pages_watermarked);
+        assertEq(1, r_partial.warnings.size());
     }
 
     #! an overwrite never writes through a file or symlink at a predictable temporary name (issue #10)

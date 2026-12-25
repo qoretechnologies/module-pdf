@@ -90,12 +90,16 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
                 wm_type, valid_types);
         }
 
-        if (wm_type == PdfWatermarkType::Text && !request.watermark.text) {
-            throw "PDF-ERROR", "text is required for text watermarks";
-        }
-
-        if (wm_type == PdfWatermarkType::Image && !request.watermark.image_path && !request.watermark.image_data) {
-            throw "PDF-ERROR", "image_path or image_data is required for image watermarks";
+        if (wm_type == PdfWatermarkType::Text) {
+            if (!request.watermark.text) {
+                throw "PDF-ERROR", "text is required for text watermarks";
+            }
+            PdfActionBase::validateFontSpec(request.watermark.font);
+            if (request.watermark.color) {
+                hash<Qore::Pdf::PdfColor> ignored_color = cast<hash<Qore::Pdf::PdfColor>>(request.watermark.color);
+            }
+        } else {
+            PdfActionBase::validateImageSpec(request.watermark);
         }
 
         # Validate watermark position
@@ -128,18 +132,21 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
         # Load the document
         PdfEditor editor = PdfActionBase::loadEditor(request);
         int page_count = editor.pageCount();
+        bool skip_page_errors = request.skip_page_errors ?? False;
 
-        # Determine pages to modify (default: all pages for watermarks)
-        list<int> pages_to_modify;
+        # Determine and validate target pages before modifying any page
+        list<int> raw_pages;
         if (request.page_selection) {
-            pages_to_modify = getTargetPages(request.page_selection, page_count);
+            raw_pages = getTargetPages(request.page_selection, page_count);
         } else {
-            pages_to_modify = range(page_count);
+            raw_pages = range(page_count);
         }
 
         # Track modifications
         int pages_watermarked = 0;
         list<string> warnings = ();
+        list<int> pages_to_modify = PdfActionBase::resolveTargetPages(raw_pages, page_count, skip_page_errors,
+            \warnings);
 
         # Check layer setting - background layer requires complex PDF manipulation
         # that is not yet fully implemented
@@ -151,11 +158,6 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
 
         # Process each page
         foreach int page_index in (pages_to_modify) {
-            if (page_index < 0 || page_index >= page_count) {
-                push warnings, sprintf("Skipping invalid page index %d", page_index);
-                continue;
-            }
-
             hash<auto> page_dims = editor.getPageDimensions(page_index);
             float page_width = page_dims.width;
             float page_height = page_dims.height;
@@ -168,6 +170,9 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
                 }
                 pages_watermarked++;
             } catch (hash<ExceptionInfo> ex) {
+                if (!skip_page_errors) {
+                    rethrow;
+                }
                 push warnings, sprintf("Failed to add watermark on page %d: %s", page_index, ex.desc);
             }
         }
@@ -176,7 +181,7 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
         hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
 
         hash<PdfAddWatermarkResponse> response();
-        response.success = True;
+        response.success = pages_watermarked > 0;
         response += output;
         response.page_count = page_count;
         response.pages_watermarked = pages_watermarked;

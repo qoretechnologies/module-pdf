@@ -111,7 +111,7 @@ public class PdfCreateDigitalSignatureFieldDataProvider inherits AbstractDataPro
             request.input_path, request.location, exists request.data, field.name, field.page);
 
         PdfEditor editor = PdfActionBase::loadEditor(request);
-        list<string> warnings = ();
+        PdfActionBase::validatePageIndex(field.page, editor.pageCount());
 
         # Build options hash
         hash<auto> sig_options;
@@ -125,12 +125,8 @@ public class PdfCreateDigitalSignatureFieldDataProvider inherits AbstractDataPro
             sig_options.location = field.location;
         }
 
-        try {
-            editor.createSignatureField(field.name, field.page,
-                field.x, field.y, field.width, field.height, sig_options);
-        } catch (hash<ExceptionInfo> ex) {
-            push warnings, sprintf("Error creating signature field: %s", ex.desc);
-        }
+        editor.createSignatureField(field.name, field.page,
+            field.x, field.y, field.width, field.height, sig_options);
 
         # Save the document
         hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
@@ -139,7 +135,6 @@ public class PdfCreateDigitalSignatureFieldDataProvider inherits AbstractDataPro
         response.success = True;
         response += output;
         response.field_name = field.name;
-        response.warnings = warnings ? warnings : NOTHING;
 
         @debug("signature field created: size=%d", response.size);
 

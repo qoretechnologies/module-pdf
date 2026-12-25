@@ -738,6 +738,9 @@ public hashdecl PdfAddImageRequest {
 
     #! Optional password for encrypted PDFs
     *string password;
+
+    #! Skip pages that encounter errors instead of failing the request (default: False)
+    *bool skip_page_errors;
 }
 
 #! Response type for adding images to a PDF
@@ -836,6 +839,9 @@ public hashdecl PdfAddTextRequest {
 
     #! Optional font options
     *hash<Qore::Pdf::PdfFontOptions> font_options;
+
+    #! Skip pages that encounter errors instead of failing the request (default: False)
+    *bool skip_page_errors;
 }
 
 #! Response type for adding text to a PDF
@@ -971,6 +977,9 @@ public hashdecl PdfAddWatermarkRequest {
 
     #! Optional password for encrypted PDFs
     *string password;
+
+    #! Skip pages that encounter errors instead of failing the request (default: False)
+    *bool skip_page_errors;
 }
 
 #! Response type for adding watermarks to a PDF
@@ -1070,6 +1079,9 @@ public hashdecl PdfAddSignatureFieldRequest {
 
     #! Optional password for encrypted PDFs
     *string password;
+
+    #! Skip pages that encounter errors instead of failing the request (default: False)
+    *bool skip_page_errors;
 }
 
 #! Response type for adding signature fields to a PDF
@@ -1937,6 +1949,15 @@ public class PdfAddImageRequestDataType inherits HashDataType {
                 "short_desc": "Multiple image placements",
                 "desc": "List of image placement specifications",
             },
+            "skip_page_errors": {
+                "type": SoftBoolOrNothingType,
+                "display_name": "Skip Page Errors",
+                "short_desc": "Skip pages that fail instead of raising an error",
+                "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
+                    "raising an exception (default: False); request-level errors are always raised and success is "
+                    "False if nothing was drawn",
+                "default_value": False,
+            },
         });
         addQoreFields(PdfPasswordField);
         setRequiredGroups((("input_path", "data", "location"),));
@@ -1973,6 +1994,15 @@ public class PdfAddTextRequestDataType inherits HashDataType {
                 "short_desc": "Font embedding options",
                 "desc": "Optional font embedding and subsetting options",
             },
+            "skip_page_errors": {
+                "type": SoftBoolOrNothingType,
+                "display_name": "Skip Page Errors",
+                "short_desc": "Skip pages that fail instead of raising an error",
+                "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
+                    "raising an exception (default: False); request-level errors are always raised and success is "
+                    "False if nothing was drawn",
+                "default_value": False,
+            },
         });
         addQoreFields(PdfPasswordField);
         setRequiredGroups((("input_path", "data", "location"),));
@@ -1997,6 +2027,15 @@ public class PdfAddWatermarkRequestDataType inherits HashDataType {
                 "short_desc": "Watermark specification",
                 "desc": "Watermark properties (type, text/image, opacity, rotation, etc.)",
             },
+            "skip_page_errors": {
+                "type": SoftBoolOrNothingType,
+                "display_name": "Skip Page Errors",
+                "short_desc": "Skip pages that fail instead of raising an error",
+                "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
+                    "raising an exception (default: False); request-level errors are always raised and success is "
+                    "False if nothing was drawn",
+                "default_value": False,
+            },
         });
         addQoreFields(PdfPasswordField);
         setRequiredGroups((("input_path", "data", "location"),));
@@ -2020,6 +2059,15 @@ public class PdfAddSignatureFieldRequestDataType inherits HashDataType {
                 "display_name": "Signature",
                 "short_desc": "Signature field specification",
                 "desc": "Signature field properties (image, position, label, etc.)",
+            },
+            "skip_page_errors": {
+                "type": SoftBoolOrNothingType,
+                "display_name": "Skip Page Errors",
+                "short_desc": "Skip pages that fail instead of raising an error",
+                "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
+                    "raising an exception (default: False); request-level errors are always raised and success is "
+                    "False if nothing was drawn",
+                "default_value": False,
             },
         });
         addQoreFields(PdfPasswordField);

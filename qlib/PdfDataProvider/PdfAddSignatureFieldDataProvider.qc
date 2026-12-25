@@ -81,33 +81,44 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
             throw "PDF-ERROR", "signature specification is required";
         }
 
+        # Validate signature specification (image, label_font, position, colors) before modifying any page
+        if (request.signature.image_path || request.signature.image_data) {
+            PdfActionBase::validateImageSpec(request.signature);
+        }
+        PdfActionBase::validatePosition(request.signature.position);
+        PdfActionBase::validateFontSpec(request.signature.label_font);
+        if (request.signature.line_color) {
+            hash<Qore::Pdf::PdfColor> ignored_lc = cast<hash<Qore::Pdf::PdfColor>>(request.signature.line_color);
+        }
+        if (request.signature.label_color) {
+            hash<Qore::Pdf::PdfColor> ignored_lblc = cast<hash<Qore::Pdf::PdfColor>>(request.signature.label_color);
+        }
+
         @debug("adding signature field: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
         # Load the document
         PdfEditor editor = PdfActionBase::loadEditor(request);
         int page_count = editor.pageCount();
+        bool skip_page_errors = request.skip_page_errors ?? False;
 
-        # Determine pages to modify (default: last page for signatures)
-        list<int> pages_to_modify;
+        # Determine and validate target pages (default: last page for signatures) before modifying any page
+        list<int> raw_pages;
         if (request.page_selection) {
-            pages_to_modify = getTargetPages(request.page_selection, page_count);
+            raw_pages = getTargetPages(request.page_selection, page_count);
         } else {
             # Default: last page
-            pages_to_modify = (page_count - 1,);
+            raw_pages = (page_count - 1,);
         }
 
         # Track modifications
         int fields_added = 0;
         list<string> warnings = ();
+        list<int> pages_to_modify = PdfActionBase::resolveTargetPages(raw_pages, page_count, skip_page_errors,
+            \warnings);
 
         # Process each page
         foreach int page_index in (pages_to_modify) {
-            if (page_index < 0 || page_index >= page_count) {
-                push warnings, sprintf("Skipping invalid page index %d", page_index);
-                continue;
-            }
-
             hash<auto> page_dims = editor.getPageDimensions(page_index);
             float page_width = page_dims.width;
             float page_height = page_dims.height;
@@ -116,6 +127,9 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
                 drawSignatureField(editor, page_index, request.signature, page_width, page_height);
                 fields_added++;
             } catch (hash<ExceptionInfo> ex) {
+                if (!skip_page_errors) {
+                    rethrow;
+                }
                 push warnings, sprintf("Failed to add signature field on page %d: %s", page_index, ex.desc);
             }
         }
@@ -124,7 +138,7 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
         hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
 
         hash<PdfAddSignatureFieldResponse> response();
-        response.success = True;
+        response.success = fields_added > 0;
         response += output;
         response.page_count = page_count;
         response.fields_added = fields_added;
