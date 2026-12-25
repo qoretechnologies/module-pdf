@@ -95,9 +95,7 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
                 throw "PDF-ERROR", "text is required for text watermarks";
             }
             PdfActionBase::validateFontSpec(request.watermark.font);
-            if (request.watermark.color) {
-                hash<Qore::Pdf::PdfColor> ignored_color = cast<hash<Qore::Pdf::PdfColor>>(request.watermark.color);
-            }
+            PdfActionBase::validateColorSpec(request.watermark.color);
         } else {
             PdfActionBase::validateImageSpec(request.watermark);
         }
@@ -134,19 +132,11 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
         int page_count = editor.pageCount();
         bool skip_page_errors = request.skip_page_errors ?? False;
 
-        # Determine and validate target pages before modifying any page
-        list<int> raw_pages;
-        if (request.page_selection) {
-            raw_pages = getTargetPages(request.page_selection, page_count);
-        } else {
-            raw_pages = range(page_count);
-        }
-
         # Track modifications
         int pages_watermarked = 0;
         list<string> warnings = ();
-        list<int> pages_to_modify = PdfActionBase::resolveTargetPages(raw_pages, page_count, skip_page_errors,
-            \warnings);
+        list<int> pages_to_modify = PdfActionBase::resolvePageSelection(request.page_selection, page_count,
+            range(page_count), skip_page_errors, \warnings);
 
         # Check layer setting - background layer requires complex PDF manipulation
         # that is not yet fully implemented
@@ -158,15 +148,12 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
 
         # Process each page
         foreach int page_index in (pages_to_modify) {
-            hash<auto> page_dims = editor.getPageDimensions(page_index);
-            float page_width = page_dims.width;
-            float page_height = page_dims.height;
-
             try {
+                hash<auto> page_dims = editor.getPageDimensions(page_index);
                 if (wm_type == PdfWatermarkType::Text) {
-                    drawTextWatermark(editor, page_index, request.watermark, page_width, page_height);
+                    drawTextWatermark(editor, page_index, request.watermark, page_dims.width, page_dims.height);
                 } else {
-                    drawImageWatermark(editor, page_index, request.watermark, page_width, page_height);
+                    drawImageWatermark(editor, page_index, request.watermark, page_dims.width, page_dims.height);
                 }
                 pages_watermarked++;
             } catch (hash<ExceptionInfo> ex) {

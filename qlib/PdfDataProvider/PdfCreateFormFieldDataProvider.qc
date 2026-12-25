@@ -114,6 +114,8 @@ public class PdfCreateFormFieldDataProvider inherits AbstractDataProvider {
 
         PdfEditor editor = PdfActionBase::loadEditor(request);
         int page_count = editor.pageCount();
+        bool skip_page_errors = request.skip_page_errors ?? False;
+        list<string> warnings = ();
         int fields_created = 0;
 
         # Valid field types for this action (excludes signature)
@@ -126,62 +128,88 @@ public class PdfCreateFormFieldDataProvider inherits AbstractDataProvider {
             PdfFormFieldType::Button,
         );
 
-        # Validate all field specifications (name, type, page index) before modifying any page
+        # Validate all field specifications before modifying any page (or filter with warnings when skip_page_errors)
+        list<hash<auto>> valid_specs = ();
         foreach hash<auto> spec in (field_specs) {
             if (!spec.name || !spec.type) {
-                throw "PDF-ERROR", "field name and type are required";
+                if (!skip_page_errors) {
+                    throw "PDF-ERROR", "field name and type are required";
+                }
+                push warnings, "Skipping field: name and type are required";
+                continue;
             }
             if (!inlist(spec.type, valid_field_types)) {
-                if (spec.type == PdfFormFieldType::Signature) {
-                    throw "PDF-ERROR", sprintf("invalid type for field %y: use create-signature-field action for "
-                        "signature fields", spec.name);
+                string msg = spec.type == PdfFormFieldType::Signature
+                    ? sprintf("invalid type for field %y: use create-signature-field action for signature fields",
+                        spec.name)
+                    : sprintf("invalid type %y for field %y; allowed: %y", spec.type, spec.name, valid_field_types);
+                if (!skip_page_errors) {
+                    throw "PDF-ERROR", msg;
                 }
-                throw "PDF-ERROR", sprintf("invalid type %y for field %y; allowed: %y",
-                    spec.type, spec.name, valid_field_types);
+                push warnings, "Skipping field: " + msg;
+                continue;
             }
             if (!exists spec.page) {
-                throw "PDF-ERROR", sprintf("field %y requires a page index", spec.name);
+                if (!skip_page_errors) {
+                    throw "PDF-ERROR", sprintf("field %y requires a page index", spec.name);
+                }
+                push warnings, sprintf("Skipping field '%s': page index is required", spec.name);
+                continue;
             }
-            PdfActionBase::validatePageIndex(spec.page, page_count);
+            if (spec.page < 0 || spec.page >= page_count) {
+                if (!skip_page_errors) {
+                    PdfActionBase::validatePageIndex(spec.page, page_count);
+                }
+                push warnings, sprintf("Skipping field '%s': invalid page index %d", spec.name, spec.page);
+                continue;
+            }
+            push valid_specs, spec;
         }
 
         # Create each field
-        foreach hash<auto> spec in (field_specs) {
-            # Build options hash
-            hash<auto> field_options;
-            if (spec.default_value) {
-                field_options.default_value = spec.default_value;
-            }
-            if (spec.options) {
-                field_options.options = spec.options;
-            }
-            if (spec.max_length) {
-                field_options.max_length = spec.max_length;
-            }
-            if (spec.multiline) {
-                field_options.multiline = spec.multiline;
-            }
-            if (spec.password) {
-                field_options.password = spec.password;
-            }
-            if (spec.read_only) {
-                field_options.read_only = spec.read_only;
-            }
-            if (spec.required) {
-                field_options.required = spec.required;
-            }
-            if (spec.font_family) {
-                field_options.font_family = spec.font_family;
-            }
-            if (spec.font_size) {
-                field_options.font_size = spec.font_size;
-            }
+        foreach hash<auto> spec in (valid_specs) {
+            try {
+                # Build options hash
+                hash<auto> field_options;
+                if (spec.default_value) {
+                    field_options.default_value = spec.default_value;
+                }
+                if (spec.options) {
+                    field_options.options = spec.options;
+                }
+                if (spec.max_length) {
+                    field_options.max_length = spec.max_length;
+                }
+                if (spec.multiline) {
+                    field_options.multiline = spec.multiline;
+                }
+                if (spec.password) {
+                    field_options.password = spec.password;
+                }
+                if (spec.read_only) {
+                    field_options.read_only = spec.read_only;
+                }
+                if (spec.required) {
+                    field_options.required = spec.required;
+                }
+                if (spec.font_family) {
+                    field_options.font_family = spec.font_family;
+                }
+                if (spec.font_size) {
+                    field_options.font_size = spec.font_size;
+                }
 
-            @debug("creating field: name=%y type=%y page=%d", spec.name, spec.type, spec.page);
+                @debug("creating field: name=%y type=%y page=%d", spec.name, spec.type, spec.page);
 
-            editor.createFormField(spec.name, spec.type, spec.page,
-                spec.x, spec.y, spec.width, spec.height, field_options);
-            fields_created++;
+                editor.createFormField(spec.name, spec.type, spec.page,
+                    spec.x, spec.y, spec.width, spec.height, field_options);
+                fields_created++;
+            } catch (hash<ExceptionInfo> ex) {
+                if (!skip_page_errors) {
+                    rethrow;
+                }
+                push warnings, sprintf("Failed to create field '%s': %s", spec.name, ex.desc);
+            }
         }
 
         # Save the document
@@ -191,8 +219,9 @@ public class PdfCreateFormFieldDataProvider inherits AbstractDataProvider {
         response.success = fields_created > 0;
         response += output;
         response.fields_created = fields_created;
+        response.warnings = warnings ? warnings : NOTHING;
 
-        @debug("form fields created: count=%d", fields_created);
+        @debug("form fields created: count=%d warnings=%d", fields_created, warnings.size());
 
         return response;
     }

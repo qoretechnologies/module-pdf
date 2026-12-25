@@ -1388,6 +1388,9 @@ public hashdecl PdfCreateFormFieldRequest {
 
     #! Multiple field specifications
     *list<hash<PdfFormFieldSpec>> fields;
+
+    #! Skip fields that encounter errors instead of failing the request (default: False)
+    *bool skip_page_errors;
 }
 
 #! Response type for creating form fields
@@ -2150,6 +2153,14 @@ public class PdfCreateFormFieldRequestDataType inherits HashDataType {
                 "display_name": "Fields",
                 "short_desc": "Multiple field specifications",
                 "desc": "List of form field specifications",
+            },
+            "skip_page_errors": {
+                "type": SoftBoolOrNothingType,
+                "display_name": "Skip Page Errors",
+                "short_desc": "Skip fields that fail instead of raising an error",
+                "desc": "If True, invalid or failing form field specifications are skipped and recorded as warnings "
+                    "instead of raising an exception (default: False); success is False if no fields were created",
+                "default_value": False,
             },
         });
         setRequiredGroups((("input_path", "data", "location"),));

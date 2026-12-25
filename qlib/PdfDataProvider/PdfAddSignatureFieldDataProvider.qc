@@ -81,17 +81,25 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
             throw "PDF-ERROR", "signature specification is required";
         }
 
-        # Validate signature specification (image, label_font, position, colors) before modifying any page
-        if (request.signature.image_path || request.signature.image_data) {
+        # Validate signature specification (image, position, colors, label_font) before modifying any page
+        bool has_image = request.signature.image_path || request.signature.image_data;
+        if (has_image) {
             PdfActionBase::validateImageSpec(request.signature);
         }
-        PdfActionBase::validatePosition(request.signature.position);
-        PdfActionBase::validateFontSpec(request.signature.label_font);
-        if (request.signature.line_color) {
-            hash<Qore::Pdf::PdfColor> ignored_lc = cast<hash<Qore::Pdf::PdfColor>>(request.signature.line_color);
+        PdfActionBase::validatePosition(request.signature.position, (
+            PdfPresetPosition::Center,
+            PdfPresetPosition::TopLeft,
+            PdfPresetPosition::TopRight,
+            PdfPresetPosition::BottomLeft,
+            PdfPresetPosition::BottomRight,
+        ));
+        bool draw_line = request.signature.draw_line ?? !has_image;
+        if (draw_line) {
+            PdfActionBase::validateColorSpec(request.signature.line_color);
         }
-        if (request.signature.label_color) {
-            hash<Qore::Pdf::PdfColor> ignored_lblc = cast<hash<Qore::Pdf::PdfColor>>(request.signature.label_color);
+        if (request.signature.label) {
+            PdfActionBase::validateFontSpec(request.signature.label_font);
+            PdfActionBase::validateColorSpec(request.signature.label_color);
         }
 
         @debug("adding signature field: input_path=%y location=%y has_data=%y",
@@ -102,29 +110,17 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
         int page_count = editor.pageCount();
         bool skip_page_errors = request.skip_page_errors ?? False;
 
-        # Determine and validate target pages (default: last page for signatures) before modifying any page
-        list<int> raw_pages;
-        if (request.page_selection) {
-            raw_pages = getTargetPages(request.page_selection, page_count);
-        } else {
-            # Default: last page
-            raw_pages = (page_count - 1,);
-        }
-
         # Track modifications
         int fields_added = 0;
         list<string> warnings = ();
-        list<int> pages_to_modify = PdfActionBase::resolveTargetPages(raw_pages, page_count, skip_page_errors,
-            \warnings);
+        list<int> pages_to_modify = PdfActionBase::resolvePageSelection(request.page_selection, page_count,
+            (page_count - 1,), skip_page_errors, \warnings);
 
         # Process each page
         foreach int page_index in (pages_to_modify) {
-            hash<auto> page_dims = editor.getPageDimensions(page_index);
-            float page_width = page_dims.width;
-            float page_height = page_dims.height;
-
             try {
-                drawSignatureField(editor, page_index, request.signature, page_width, page_height);
+                hash<auto> page_dims = editor.getPageDimensions(page_index);
+                drawSignatureField(editor, page_index, request.signature, page_dims.width, page_dims.height);
                 fields_added++;
             } catch (hash<ExceptionInfo> ex) {
                 if (!skip_page_errors) {

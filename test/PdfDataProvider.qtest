@@ -490,6 +490,138 @@ public class PdfDataProviderTest inherits QUnit::Test {
         assertTrue(r_partial.success, "add-watermark with skip_page_errors succeeds when at least one page drawn");
         assertEq(1, r_partial.pages_watermarked);
         assertEq(1, r_partial.warnings.size());
+
+        # 6. Existing output file must be preserved unchanged after an error, including corrupt font with
+        #    skip_page_errors: True and unknown hex color (request-level errors checked before drawing)
+        string existing_out = testDir + "/existing-preserved.pdf";
+        binary sentinel = binary("SENTINEL-EXISTING-CONTENT");
+        File f3();
+        f3.open2(existing_out, O_CREAT | O_WRONLY | O_TRUNC);
+        f3.write(sentinel);
+        f3.close();
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out), "premise: existing output has sentinel");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-text").doRequest({
+                "data": pdf_data,
+                "output_path": existing_out,
+                "skip_page_errors": True,
+                "text": {"text": "Hello", "style": {"font": {"font_path": corrupt_font, "size": 12}}},
+            });
+        }, NOTHING, "corrupt font raises before modifying pages even with skip_page_errors: True");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "existing output file preserved after corrupt font error");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "output_path": existing_out,
+                "skip_page_errors": True,
+                "watermark": {"type": "text", "text": "DRAFT", "color": {"hex": "not-a-color"}},
+            });
+        }, NOTHING, "unknown hex color raises before modifying pages even with skip_page_errors: True");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "existing output file preserved after invalid hex color error");
+
+        # 7. Signature action refuses unsupported preset "top-center" before modifying pages, and ignores
+        #    label_font/label_color when no label is given
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-signature-field").doRequest({
+                "data": pdf_data,
+                "output_path": existing_out,
+                "skip_page_errors": True,
+                "signature": {"draw_line": True, "position": {"preset": "top-center"}},
+            });
+        }, NOTHING, "add-signature-field refuses unsupported preset top-center before drawing");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "existing output file preserved after unsupported preset error");
+
+        hash<auto> r_nolabel = getDocumentProvider("add-signature-field").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "signature": {"draw_line": True, "label_color": {"hex": "not-used-without-label"}},
+        });
+        assertTrue(r_nolabel.success, "add-signature-field ignores label_color when label is omitted");
+
+        # 8. Empty page range (from_page > to_page) raises PDF-ERROR and does not overwrite output;
+        #    to_page behind last page raises by default and warns with skip_page_errors: True
+        assertThrows("PDF-ERROR", "empty page range", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "output_path": existing_out,
+                "watermark": {"type": "text", "text": "DRAFT"},
+                "page_selection": {"from_page": 1, "to_page": 0},
+            });
+        }, NOTHING, "from_page 1 with to_page 0 raises empty page range error");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "existing output file preserved after empty page range error");
+
+        assertThrows("PDF-ERROR", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "watermark": {"type": "text", "text": "DRAFT"},
+                "page_selection": {"from_page": 0, "to_page": 5},
+            });
+        }, NOTHING, "to_page behind last page raises by default");
+
+        hash<auto> r_to_skip = getDocumentProvider("add-watermark").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "watermark": {"type": "text", "text": "DRAFT"},
+            "page_selection": {"from_page": 0, "to_page": 3},
+        });
+        assertTrue(r_to_skip.success, "to_page behind last page succeeds for valid pages with skip_page_errors");
+        assertEq(2, r_to_skip.pages_watermarked);
+        assertEq(2, r_to_skip.warnings.size());
+
+        # 9. skip_page_errors on add-image, add-signature-field, and create-form-field
+        binary tiny_png = parse_base64_string(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==");
+        hash<auto> r_img_skip = getDocumentProvider("add-image").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "image": {"image_data": tiny_png},
+            "page_selection": {"pages": (0, 99)},
+        });
+        assertTrue(r_img_skip.success, "add-image with skip_page_errors draws valid page and warns on 99");
+        assertEq(1, r_img_skip.images_added);
+        assertEq(1, r_img_skip.warnings.size());
+
+        hash<auto> r_sig_skip = getDocumentProvider("add-signature-field").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "signature": {"draw_line": True},
+            "page_selection": {"pages": (0, 99)},
+        });
+        assertTrue(r_sig_skip.success, "add-signature-field with skip_page_errors draws valid page and warns on 99");
+        assertEq(1, r_sig_skip.fields_added);
+        assertEq(1, r_sig_skip.warnings.size());
+
+        hash<auto> r_ff_skip = getDocumentProvider("create-form-field").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "fields": (
+                {"name": "ok_field", "type": "text", "page": 0, "x": 10.0, "y": 10.0, "width": 100.0, "height": 20.0},
+                {"name": "bad_field", "type": "bogus_type", "page": 0, "x": 10.0, "y": 40.0, "width": 100.0, "height": 20.0},
+            ),
+        });
+        assertTrue(r_ff_skip.success, "create-form-field with skip_page_errors creates valid field and warns on bad one");
+        assertEq(1, r_ff_skip.fields_created);
+        assertEq(1, r_ff_skip.warnings.size());
+
+        hash<auto> r_ff_none = getDocumentProvider("create-form-field").doRequest({
+            "data": pdf_data,
+            "return_data": True,
+            "skip_page_errors": True,
+            "field": {"name": "bad_only", "type": "bogus_type", "page": 0, "x": 10.0, "y": 40.0, "width": 100.0, "height": 20.0},
+        });
+        assertFalse(r_ff_none.success, "create-form-field with skip_page_errors returns success: False when 0 created");
+        assertEq(0, r_ff_none.fields_created);
     }
 
     #! an overwrite never writes through a file or symlink at a predictable temporary name (issue #10)

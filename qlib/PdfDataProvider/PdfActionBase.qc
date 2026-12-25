@@ -429,12 +429,19 @@ public class PdfActionBase inherits AbstractDataProvider {
 
     #! Validates an image specification (image_path or image_data) before modifying any page
     /** @return the image dimensions hash (\c width, \c height)
+        @throw PERMISSION-DENIED the calling code is restricted from the \c FILESYSTEM functional domain
         @throw PDF-ERROR missing, unreadable, or damaged image
     */
     static hash<auto> validateImageSpec(hash<auto> spec) {
         if (spec.image_path) {
-            if (!is_file(spec.image_path)) {
-                throw "PDF-ERROR", sprintf("image file not found: %s", spec.image_path);
+            PdfActionBase::checkCallerPaths({"image_path": spec.image_path}, ("image_path",));
+            try {
+                ReadOnlyFile f(spec.image_path);
+            } catch (hash<ExceptionInfo> ex) {
+                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED") {
+                    rethrow;
+                }
+                throw "PDF-ERROR", sprintf("cannot read image file %y: %s", spec.image_path, ex.desc);
             }
             return PdfEditor::getImageDimensions(spec.image_path);
         }
@@ -444,8 +451,9 @@ public class PdfActionBase inherits AbstractDataProvider {
         throw "PDF-ERROR", "image_path or image_data is required";
     }
 
-    #! Validates a font specification (structure and font_path readability) before modifying any page
-    /** @throw PDF-ERROR invalid font specification or missing/unreadable font file
+    #! Validates a font specification (structure, font_path access, and loadability) before modifying any page
+    /** @throw PERMISSION-DENIED the calling code is restricted from the \c FILESYSTEM functional domain
+        @throw PDF-ERROR invalid font specification or missing/unreadable/corrupt font file
     */
     static validateFontSpec(*hash<auto> font) {
         if (!font) {
@@ -453,26 +461,48 @@ public class PdfActionBase inherits AbstractDataProvider {
         }
         hash<Qore::Pdf::PdfFontSpec> spec = cast<hash<Qore::Pdf::PdfFontSpec>>(font);
         if (spec.font_path.val()) {
-            if (!is_file(spec.font_path)) {
-                throw "PDF-ERROR", sprintf("font file not found: %s", spec.font_path);
-            }
+            PdfActionBase::checkCallerPaths({"font_path": spec.font_path}, ("font_path",));
             try {
                 ReadOnlyFile f(spec.font_path);
             } catch (hash<ExceptionInfo> ex) {
+                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED") {
+                    rethrow;
+                }
                 throw "PDF-ERROR", sprintf("cannot read font file %y: %s", spec.font_path, ex.desc);
             }
+            # Probe-load the font on a disposable in-memory page so corrupt/unsupported font files fail before
+            # modifying any page or writing output, even when skip_page_errors is True
+            PdfWriter probe_writer();
+            probe_writer.addBlankPage();
+            PdfEditor probe_editor(probe_writer.saveToMemory());
+            probe_editor.drawText(0, " ", 0.0, 0.0, <Qore::Pdf::PdfTextStyle>{"font": spec}, 0.0, 0.0);
+        }
+    }
+
+    #! Validates a color specification (structure and hex color format) before modifying any page
+    /** @throw PDF-ERROR invalid hex color format
+    */
+    static validateColorSpec(*hash<auto> color) {
+        if (!color) {
+            return;
+        }
+        hash<Qore::Pdf::PdfColor> spec = cast<hash<Qore::Pdf::PdfColor>>(color);
+        if (spec.hex.val() && spec.hex !~ /^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/) {
+            throw "PDF-ERROR", sprintf("invalid hex color format: %y", spec.hex);
         }
     }
 
     #! Validates a position specification (preset, origin, position_mode) before modifying any page
-    /** @throw PDF-ERROR invalid preset, origin, or position_mode
+    /** @param pos optional position hash
+        @param allowed_presets optional list of presets accepted by the calling action; defaults to all 7 presets
+        @throw PDF-ERROR invalid preset, origin, or position_mode
     */
-    static validatePosition(*hash<auto> pos) {
+    static validatePosition(*hash<auto> pos, *list<string> allowed_presets) {
         if (!pos) {
             return;
         }
         if (pos.preset) {
-            list<string> valid_presets = (
+            list<string> valid_presets = allowed_presets ?? (
                 PdfPresetPosition::Center,
                 PdfPresetPosition::TopLeft,
                 PdfPresetPosition::TopRight,
@@ -516,6 +546,33 @@ public class PdfActionBase inherits AbstractDataProvider {
             throw "PDF-ERROR", sprintf("page index %d out of range (document has %d page%s)",
                 page_index, page_count, page_count == 1 ? "" : "s");
         }
+    }
+
+    #! Resolves a page_selection hash into validated target page indices
+    /** Raises \c PDF-ERROR if \c from_page > \c to_page (empty range), and enforces one consistent rule for
+        out-of-range page indices across all multi-page actions.
+    */
+    static list<int> resolvePageSelection(*hash<auto> selection, int page_count, list<int> default_pages,
+            bool skip_page_errors, reference<list<string>> warnings) {
+        list<int> raw_pages;
+        if (!selection) {
+            raw_pages = default_pages;
+        } else if (selection.all) {
+            raw_pages = range(page_count);
+        } else if (selection.pages) {
+            raw_pages = selection.pages;
+        } else if (exists selection.from_page || exists selection.to_page) {
+            int from_page = selection.from_page ?? 0;
+            int to_page = selection.to_page ?? (page_count - 1);
+            if (to_page < from_page) {
+                throw "PDF-ERROR", sprintf("invalid empty page range: from_page (%d) is greater than to_page (%d)",
+                    from_page, to_page);
+            }
+            raw_pages = range(from_page, to_page + 1);
+        } else {
+            raw_pages = default_pages;
+        }
+        return PdfActionBase::resolveTargetPages(raw_pages, page_count, skip_page_errors, \warnings);
     }
 
     #! Validates a list of target page indices with one consistent rule across all actions

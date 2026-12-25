@@ -390,10 +390,11 @@ module PdfDataProvider {
     @section pdfdataproviderv11 PdfDataProvider Module Version 1.1
     - drawing and field creation actions (\c add-watermark, \c add-text, \c add-image, \c add-signature-field,
       \c create-signature-field, and \c create-form-field) now validate request-level inputs (missing/unreadable/damaged
-      images, missing/invalid fonts, invalid types/positions/styles, and out-of-range page indices) before modifying any
-      page, and raise per-page errors by default instead of saving an unchanged document with \c success: \c True;
-      multi-page drawing actions accept an optional \c skip_page_errors boolean (default @ref False) to opt into
-      skipping pages with errors, and never return \c success: \c True when nothing was drawn
+      images, missing/corrupt/invalid fonts, invalid colors/types/positions/styles, empty page ranges, and out-of-range
+      page indices) before modifying any page, and raise per-page/per-field errors by default instead of saving an
+      unchanged document with \c success: \c True; \c add-watermark, \c add-text, \c add-image, \c add-signature-field,
+      and \c create-form-field accept an optional \c skip_page_errors boolean (default @ref False) to opt into skipping
+      failing pages or fields, and never return \c success: \c True when nothing was drawn or created
       (<a href="https://github.com/qoretechnologies/qore/issues/10096">issue 10096</a>)
 
     @section pdfdataproviderv10 PdfDataProvider Module Version 1.0
