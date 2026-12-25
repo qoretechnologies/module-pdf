@@ -487,7 +487,7 @@ public class PdfActionBase inherits AbstractDataProvider {
             return;
         }
         hash<Qore::Pdf::PdfColor> spec = cast<hash<Qore::Pdf::PdfColor>>(color);
-        if (spec.hex.val() && spec.hex !~ /^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/) {
+        if (exists spec.hex && spec.hex !~ /^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/) {
             throw "PDF-ERROR", sprintf("invalid hex color format: %y", spec.hex);
         }
     }

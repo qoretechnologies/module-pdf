@@ -164,12 +164,12 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one page was watermarked
         hash<PdfAddWatermarkResponse> response();
         response.success = pages_watermarked > 0;
-        response += output;
+        if (pages_watermarked > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.page_count = page_count;
         response.pages_watermarked = pages_watermarked;
         response.warnings = warnings ? warnings : NOTHING;

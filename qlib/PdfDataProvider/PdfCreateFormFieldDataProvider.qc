@@ -212,12 +212,12 @@ public class PdfCreateFormFieldDataProvider inherits AbstractDataProvider {
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one field was created
         hash<PdfCreateFormFieldResponse> response();
         response.success = fields_created > 0;
-        response += output;
+        if (fields_created > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.fields_created = fields_created;
         response.warnings = warnings ? warnings : NOTHING;
 

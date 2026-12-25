@@ -394,7 +394,8 @@ module PdfDataProvider {
       page indices) before modifying any page, and raise per-page/per-field errors by default instead of saving an
       unchanged document with \c success: \c True; \c add-watermark, \c add-text, \c add-image, \c add-signature-field,
       and \c create-form-field accept an optional \c skip_page_errors boolean (default @ref False) to opt into skipping
-      failing pages or fields, and never return \c success: \c True when nothing was drawn or created
+      failing pages or fields, and never return \c success: \c True or write an output file when nothing was drawn or
+      created (leaving any existing output file unchanged)
       (<a href="https://github.com/qoretechnologies/qore/issues/10096">issue 10096</a>)
 
     @section pdfdataproviderv10 PdfDataProvider Module Version 1.0

@@ -622,6 +622,130 @@ public class PdfDataProviderTest inherits QUnit::Test {
         });
         assertFalse(r_ff_none.success, "create-form-field with skip_page_errors returns success: False when 0 created");
         assertEq(0, r_ff_none.fields_created);
+
+        # 10. S1: when skip_page_errors skips every page/field (nothing drawn/created), nothing is written:
+        #     an existing output file is preserved byte-for-byte, and a non-existent output file is not created.
+        #     When at least one page is drawn, the output file IS written.
+        string new_out = testDir + "/must-not-be-created.pdf";
+        assertFalse(is_file(new_out), "precondition: new_out does not exist");
+
+        # 10a. add-watermark: all pages skipped -> existing output_path preserved byte-for-byte, new_out not created
+        hash<auto> r_wm_keep = getDocumentProvider("add-watermark").doRequest({
+            "data": pdf_data,
+            "output_path": existing_out,
+            "skip_page_errors": True,
+            "watermark": {"type": "text", "text": "DRAFT"},
+            "page_selection": {"pages": (7,)},
+        });
+        assertFalse(r_wm_keep.success, "add-watermark all skipped returns success: False");
+        assertEq(0, r_wm_keep.pages_watermarked);
+        assertEq(1, r_wm_keep.warnings.size());
+        assertNothing(r_wm_keep.output_path, "add-watermark all skipped does not report output_path");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "add-watermark all skipped preserves existing output file byte-for-byte");
+
+        hash<auto> r_wm_nocreate = getDocumentProvider("add-watermark").doRequest({
+            "data": pdf_data,
+            "output_path": new_out,
+            "skip_page_errors": True,
+            "watermark": {"type": "text", "text": "DRAFT"},
+            "page_selection": {"pages": (7,)},
+        });
+        assertFalse(r_wm_nocreate.success, "add-watermark all skipped (new path) returns success: False");
+        assertFalse(is_file(new_out), "add-watermark all skipped does not create new output file");
+
+        # 10b. create-form-field: all fields skipped -> existing output_path preserved byte-for-byte, new_out not created
+        hash<auto> r_ff_keep = getDocumentProvider("create-form-field").doRequest({
+            "data": pdf_data,
+            "output_path": existing_out,
+            "skip_page_errors": True,
+            "field": {"name": "oob", "type": "text", "page": 9, "x": 10.0, "y": 10.0, "width": 100.0, "height": 20.0},
+        });
+        assertFalse(r_ff_keep.success, "create-form-field all skipped returns success: False");
+        assertEq(0, r_ff_keep.fields_created);
+        assertEq(1, r_ff_keep.warnings.size());
+        assertNothing(r_ff_keep.output_path, "create-form-field all skipped does not report output_path");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "create-form-field all skipped preserves existing output file byte-for-byte");
+
+        hash<auto> r_ff_nocreate = getDocumentProvider("create-form-field").doRequest({
+            "data": pdf_data,
+            "output_path": new_out,
+            "skip_page_errors": True,
+            "field": {"name": "oob", "type": "text", "page": 9, "x": 10.0, "y": 10.0, "width": 100.0, "height": 20.0},
+        });
+        assertFalse(r_ff_nocreate.success);
+        assertFalse(is_file(new_out), "create-form-field all skipped does not create new output file");
+
+        # 10c. add-text, add-image, add-signature-field: all pages skipped -> existing_out preserved byte-for-byte
+        hash<auto> r_txt_keep = getDocumentProvider("add-text").doRequest({
+            "data": pdf_data,
+            "output_path": existing_out,
+            "skip_page_errors": True,
+            "text": {"text": "Hello"},
+            "page_selection": {"pages": (7,)},
+        });
+        assertFalse(r_txt_keep.success);
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "add-text all skipped preserves existing output file byte-for-byte");
+
+        hash<auto> r_img_keep = getDocumentProvider("add-image").doRequest({
+            "data": pdf_data,
+            "output_path": existing_out,
+            "skip_page_errors": True,
+            "image": {"image_data": tiny_png},
+            "page_selection": {"pages": (7,)},
+        });
+        assertFalse(r_img_keep.success);
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "add-image all skipped preserves existing output file byte-for-byte");
+
+        hash<auto> r_sig_keep = getDocumentProvider("add-signature-field").doRequest({
+            "data": pdf_data,
+            "output_path": existing_out,
+            "skip_page_errors": True,
+            "signature": {"draw_line": True},
+            "page_selection": {"pages": (7,)},
+        });
+        assertFalse(r_sig_keep.success);
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "add-signature-field all skipped preserves existing output file byte-for-byte");
+
+        # 10d. One good page and one skipped page -> output file IS written
+        string partial_out = testDir + "/partial-drawn.pdf";
+        hash<auto> r_wm_partial_file = getDocumentProvider("add-watermark").doRequest({
+            "data": pdf_data,
+            "output_path": partial_out,
+            "skip_page_errors": True,
+            "watermark": {"type": "text", "text": "DRAFT"},
+            "page_selection": {"pages": (0, 7)},
+        });
+        assertTrue(r_wm_partial_file.success, "add-watermark with 1 good and 1 skipped page succeeds");
+        assertEq(1, r_wm_partial_file.pages_watermarked);
+        assertEq(1, r_wm_partial_file.warnings.size());
+        assertEq(partial_out, r_wm_partial_file.output_path);
+        assertTrue(is_file(partial_out), "add-watermark with 1 good and 1 skipped page writes output file");
+        assertGt(0, ReadOnlyFile::readBinaryFile(partial_out).size());
+
+        # 11. S3: empty hex color "" is refused with PDF-ERROR (and preserves existing output file)
+        assertThrows("PDF-ERROR", "invalid hex color", sub () {
+            getDocumentProvider("add-watermark").doRequest({
+                "data": pdf_data,
+                "output_path": existing_out,
+                "skip_page_errors": True,
+                "watermark": {"type": "text", "text": "DRAFT", "color": {"hex": ""}},
+            });
+        }, NOTHING, "add-watermark refuses empty hex color string");
+        assertEq(sentinel, ReadOnlyFile::readBinaryFile(existing_out),
+            "existing output file preserved byte-for-byte after empty hex color error");
+
+        assertThrows("PDF-ERROR", "invalid hex color", sub () {
+            getDocumentProvider("add-text").doRequest({
+                "data": pdf_data,
+                "return_data": True,
+                "text": {"text": "Hello", "style": {"color": {"hex": ""}}},
+            });
+        }, NOTHING, "add-text refuses empty hex color string");
     }
 
     #! an overwrite never writes through a file or symlink at a predictable temporary name (issue #10)

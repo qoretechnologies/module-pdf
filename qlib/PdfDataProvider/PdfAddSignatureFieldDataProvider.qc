@@ -130,12 +130,12 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one signature field was added
         hash<PdfAddSignatureFieldResponse> response();
         response.success = fields_added > 0;
-        response += output;
+        if (fields_added > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.page_count = page_count;
         response.fields_added = fields_added;
         response.warnings = warnings ? warnings : NOTHING;

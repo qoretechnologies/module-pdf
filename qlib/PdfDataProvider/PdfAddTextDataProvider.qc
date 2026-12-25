@@ -168,12 +168,12 @@ public class PdfAddTextDataProvider inherits AbstractDataProvider {
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one text block was drawn
         hash<PdfAddTextResponse> response();
         response.success = text_blocks_added > 0;
-        response += output;
+        if (text_blocks_added > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.page_count = page_count;
         response.pages_modified = modified_pages.size();
         response.text_blocks_added = text_blocks_added;

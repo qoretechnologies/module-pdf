@@ -1957,8 +1957,8 @@ public class PdfAddImageRequestDataType inherits HashDataType {
                 "display_name": "Skip Page Errors",
                 "short_desc": "Skip pages that fail instead of raising an error",
                 "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
-                    "raising an exception (default: False); request-level errors are always raised and success is "
-                    "False if nothing was drawn",
+                    "raising an exception (default: False); request-level errors are always raised, and if nothing "
+                    "was drawn no output file is written (any existing file is left unchanged) and success is False",
                 "default_value": False,
             },
         });
@@ -2002,8 +2002,8 @@ public class PdfAddTextRequestDataType inherits HashDataType {
                 "display_name": "Skip Page Errors",
                 "short_desc": "Skip pages that fail instead of raising an error",
                 "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
-                    "raising an exception (default: False); request-level errors are always raised and success is "
-                    "False if nothing was drawn",
+                    "raising an exception (default: False); request-level errors are always raised, and if nothing "
+                    "was drawn no output file is written (any existing file is left unchanged) and success is False",
                 "default_value": False,
             },
         });
@@ -2035,8 +2035,8 @@ public class PdfAddWatermarkRequestDataType inherits HashDataType {
                 "display_name": "Skip Page Errors",
                 "short_desc": "Skip pages that fail instead of raising an error",
                 "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
-                    "raising an exception (default: False); request-level errors are always raised and success is "
-                    "False if nothing was drawn",
+                    "raising an exception (default: False); request-level errors are always raised, and if nothing "
+                    "was drawn no output file is written (any existing file is left unchanged) and success is False",
                 "default_value": False,
             },
         });
@@ -2068,8 +2068,8 @@ public class PdfAddSignatureFieldRequestDataType inherits HashDataType {
                 "display_name": "Skip Page Errors",
                 "short_desc": "Skip pages that fail instead of raising an error",
                 "desc": "If True, out-of-range pages and per-page drawing errors are recorded as warnings instead of "
-                    "raising an exception (default: False); request-level errors are always raised and success is "
-                    "False if nothing was drawn",
+                    "raising an exception (default: False); request-level errors are always raised, and if nothing "
+                    "was drawn no output file is written (any existing file is left unchanged) and success is False",
                 "default_value": False,
             },
         });
@@ -2159,7 +2159,8 @@ public class PdfCreateFormFieldRequestDataType inherits HashDataType {
                 "display_name": "Skip Page Errors",
                 "short_desc": "Skip fields that fail instead of raising an error",
                 "desc": "If True, invalid or failing form field specifications are skipped and recorded as warnings "
-                    "instead of raising an exception (default: False); success is False if no fields were created",
+                    "instead of raising an exception (default: False); if no fields were created, no output file is "
+                    "written (any existing file is left unchanged) and success is False",
                 "default_value": False,
             },
         });

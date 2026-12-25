@@ -122,12 +122,12 @@ public class PdfAddImageDataProvider inherits AbstractDataProvider {
             }
         }
 
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
-
+        # Save the document only if at least one image was drawn
         hash<PdfAddImageResponse> response();
         response.success = images_added > 0;
-        response += output;
+        if (images_added > 0) {
+            response += PdfActionBase::saveEditorOutput(editor, request);
+        }
         response.page_count = page_count;
         response.pages_modified = modified_pages.size();
         response.images_added = images_added;
