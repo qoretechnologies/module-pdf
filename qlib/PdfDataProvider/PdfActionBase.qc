@@ -270,7 +270,7 @@ public class PdfActionBase inherits AbstractDataProvider {
         for each of its elements (ex: \c "placements[].image_path", \c "inputs[]")
         @param locations the fields of the request that are FileLocationHandler locations
 
-        @throw LOCATION-ERROR the options of a location cannot be parsed
+        @throw LOCATION-ERROR, PARSE-ERROR the options of a location cannot be parsed or are not literal values
         @throw PERMISSION-DENIED the calling code is restricted from the \c FILESYSTEM functional domain or from a
         functional domain of the handler of a location
     */
@@ -327,7 +327,7 @@ public class PdfActionBase inherits AbstractDataProvider {
     /** @param field the name of the request field, for the error message
         @param location the location
 
-        @throw LOCATION-ERROR the options of the location cannot be parsed
+        @throw LOCATION-ERROR, PARSE-ERROR the options of the location cannot be parsed or are not literal values
         @throw PERMISSION-DENIED the calling code is restricted from a functional domain of the location's handler
     */
     private static checkCallerLocation(string field, string location) {
@@ -343,19 +343,7 @@ public class PdfActionBase inherits AbstractDataProvider {
             rethrow;
         }
         # the options at the end of the location, as FileLocationHandler takes them
-        *hash<auto> opts;
-        *string opt_str = (location =~ x/((?:{).*(?:}))$/)[0];
-        if (opt_str) {
-            auto v = parse_to_qore_value(opt_str);
-            if (v.typeCode() == NT_HASH) {
-                opts = v;
-            } else if (v.strp()) {
-                opts = {v: True};
-            } else {
-                throw "LOCATION-ERROR", sprintf("the options of the location in the %y field of the request cannot be "
-                    "parsed", field);
-            }
-        }
+        *hash<auto> opts = get_location_options(location);
         int dom = handler.getCallerDomains(scheme, opts);
         if (dom && SandboxManager::isLentToRestricted(dom)) {
             throw "PERMISSION-DENIED", sprintf("the %y field of the request cannot be used: the calling code is "

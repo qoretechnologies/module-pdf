@@ -392,6 +392,9 @@ string sub lent_call(object obj, string method, softlist<auto> args) {
         # options that cannot be parsed
         assertEq("LOCATION-ERROR", getProgram("nofs", mode).callFunction("lent_request", getLeaf("document/info"),
             {"location": "file:///x{(1,2)}"}), "nofs lent location with invalid options " + mode);
+        # an option with a value that is not a literal
+        assertEq("PARSE-ERROR", getProgram("nofs", mode).callFunction("lent_request", getLeaf("document/info"),
+            {"location": "file:///x{encoding=(%EVAL=1+2)}"}), "nofs lent location without a literal value " + mode);
     }
 
     #! the public helper methods of PdfActionBase refuse the paths of restricted callers
