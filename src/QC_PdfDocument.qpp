@@ -180,7 +180,11 @@ nothing PdfDocument::rotatePages(list<int> pages, int degrees) [flags=NAMED_ARGS
 }
 
 //! Merges multiple PDF files into a single document
-/** @param inputs list of input paths
+/** The result uses the first input's document information and XMP metadata. Later inputs do not
+    override them. Form fields on imported pages remain interactive. qpdf renames fields when names
+    collide so their values remain independent.
+
+    @param inputs list of input paths
     @param password optional password
 
     @return a new PdfDocument containing all pages

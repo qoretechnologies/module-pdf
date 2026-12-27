@@ -145,6 +145,12 @@ hashdecl Qore::Pdf::PdfTextStyle {
     //! Enable strikethrough
     *bool strikethrough;
 
+    //! Maximum line width in points. A positive width enables word wrapping.
+    *float max_width;
+
+    //! Maximum text height in points. A positive height omits lines that do not fit.
+    *float max_height;
+
     //! Line height multiplier (default: 1.2)
     *float line_height;
 
@@ -309,7 +315,7 @@ nothing PdfEditor::drawImageFromData(int page_index, binary image_data, float x,
 //! Draws styled text onto a page
 /**
     @param page_index zero-based page index
-    @param text text string to draw
+    @param text text to draw. LF, CRLF and CR start new lines, with or without word wrapping.
     @param x x coordinate in points (PDF coordinate system, bottom-left origin)
     @param y y coordinate in points (PDF coordinate system, bottom-left origin)
     @param style hash with style options (font, color, align, etc.)
@@ -413,7 +419,7 @@ static hash<auto> PdfEditor::getImageDimensionsFromData(binary data) [flags=NAME
     - \c options: list of strings (for combo/list)
     - \c read_only: boolean
     - \c required: boolean
-    - \c rect: hash with x, y, width, height
+    - \c rect: hash with x, y, width, height in points for the first widget in page order, omitted for fields without a page widget
 
     @throw PDF-ERROR if document is not loaded
 */
@@ -494,7 +500,8 @@ nothing PdfEditor::createFormField(string name, string field_type, int page_inde
 
 //! Flattens form fields, converting them to static content
 /**
-    After flattening, form fields become regular content and are no longer interactive.
+    Draws text, selected combo and list labels, and checked boxes on their pages before removing the fields.
+    Password values are omitted. The static text uses Helvetica and does not reproduce custom widget styling.
 
     @throw PDF-ERROR if document is not loaded
 */

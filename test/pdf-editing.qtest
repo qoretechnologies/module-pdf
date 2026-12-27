@@ -1,0 +1,139 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# test-platform: macos - native PoDoFo, PDFium and qpdf editing
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires FsUtil
+%requires pdf
+
+%exec-class PdfEditingTest
+
+class PdfEditingTest inherits QUnit::Test {
+    constructor() : Test("PdfEditingTest", "1.0", \ARGV) {
+        addTestCase("flattenValues", \flattenValues());
+        addTestCase("wrapText", \wrapText());
+        addTestCase("lineBreaks", \lineBreaks());
+        addTestCase("mergeForms", \mergeForms());
+        addTestCase("fieldRect", \fieldRect());
+
+        set_return_value(main());
+    }
+
+    private binary blank() {
+        PdfWriter writer();
+        writer.addBlankPage(612.0, 792.0);
+        writer.addBlankPage(612.0, 792.0);
+        return writer.saveToMemory();
+    }
+
+    flattenValues() {
+        if (!PdfRenderer::isAvailable()) {
+            testSkip("PDFium required for extraction");
+        }
+        foreach bool reload in (False, True) {
+            PdfEditor e(blank());
+            e.createFormField("name", "text", 0, 72.0, 560.0, 200.0, 20.0);
+            e.setFormFieldValue("name", "Ada");
+            e.createFormField("city", "text", 1, 84.0, 420.0, 200.0, 20.0);
+            e.setFormFieldValue("city", "Paris");
+            if (reload) {
+                e = new PdfEditor(e.saveToMemory());
+            }
+            e.flattenFormFields();
+            binary data = e.saveToMemory();
+            PdfEditor saved(data);
+            assertEq((), saved.getFormFields());
+            assertEq("Ada", PdfRenderer::extractTextFromData(data, 0));
+            assertEq("Paris", PdfRenderer::extractTextFromData(data, 1));
+        }
+        PdfEditor choices(blank());
+        choices.createFormField("country", "combo", 0, 100.0, 600.0, 150.0, 25.0,
+            {"options": ("France", "Italy")});
+        choices.setFormFieldValue("country", 1);
+        choices.flattenFormFields();
+        assertEq("Italy", PdfRenderer::extractTextFromData(choices.saveToMemory(), 0));
+    }
+
+    wrapText() {
+        hash<PdfTextStyle> style = <PdfTextStyle>{"max_width": 42.0, "max_height": 14.0};
+        PdfEditor e(blank());
+        e.drawText(0, "Alpha Bravo", 72.0, 560.0, style);
+        e.drawText(1, "éééééééééé", 72.0, 560.0, style);
+        if (PdfRenderer::isAvailable()) {
+            binary data = e.saveToMemory();
+            assertEq("Alpha", PdfRenderer::extractTextFromData(data, 0));
+            assertEq("éééééé", PdfRenderer::extractTextFromData(data, 1));
+        }
+    }
+
+    lineBreaks() {
+        PdfEditor e(blank());
+        e.drawText(0, "Alpha\nBravo\r\nCharlie\rDelta", 72.0, 560.0);
+        e.drawText(1, "First\r\n\nLast", 72.0, 560.0, <PdfTextStyle>{"max_width": 200.0, "max_height": 28.0});
+        binary data = e.saveToMemory();
+        if (PdfRenderer::isAvailable()) {
+            string text = PdfRenderer::extractTextFromData(data, 0);
+            text =~ s/\r\n/\n/g;
+            assertEq("Alpha\nBravo\nCharlie\nDelta", text);
+            assertEq("First", PdfRenderer::extractTextFromData(data, 1));
+        }
+    }
+
+    mergeForms() {
+        string dir = make_tmp_dir();
+        on_exit rmdir(dir);
+        list<string> paths;
+        on_exit {
+            foreach string path in (paths) {
+                unlink(path);
+            }
+        }
+        foreach string name in ("One", "Two") {
+            string path = dir + "/" + name + ".pdf";
+            paths += path;
+            PdfWriter writer();
+            writer.addBlankPage(612.0, 792.0);
+            writer.setMetadata(<PdfMetadata>{"title": name});
+            PdfEditor e(writer.saveToMemory());
+            e.createFormField("name", "text", 0, 72.0, 560.0, 200.0, 20.0);
+            e.setFormFieldValue("name", name);
+            e.save(path);
+        }
+        PdfDocument merged = PdfDocument::merge(paths);
+        binary data = merged.toData();
+        PdfDocument saved(data);
+        assertEq("One", saved.metadata().title);
+        PdfEditor editor(data);
+        list<hash<auto>> fields = editor.getFormFields();
+        assertEq(2, fields.size());
+        assertTrue(fields[0].name != fields[1].name);
+        assertEq("One", fields[0].value);
+        assertEq("Two", fields[1].value);
+    }
+
+    fieldRect() {
+        PdfEditor e(blank());
+        e.createFormField("name", "text", 1, 72.5, 560.0, 200.0, 20.0);
+        e.createFormField("flag", "checkbox", 0, 10.0, 25.0, 12.0, 12.0);
+        foreach PdfEditor editor in (e, new PdfEditor(e.saveToMemory())) {
+            list<hash<auto>> fields = editor.getFormFields();
+            assertEq({"x": 72.5, "y": 560.0, "width": 200.0, "height": 20.0}, fields[0].rect);
+            assertEq({"x": 10.0, "y": 25.0, "width": 12.0, "height": 12.0}, fields[1].rect);
+        }
+
+        # Repeated names use one parent field with a widget on each page.
+        PdfEditor saved(get_script_dir() + "/fixtures/repeated-field.pdf");
+        list<hash<auto>> fields = saved.getFormFields();
+        assertEq(1, fields.size());
+        assertEq(72.0, fields[0].rect.x);
+        assertEq("Ada", fields[0].value);
+        saved.flattenFormFields();
+        if (PdfRenderer::isAvailable()) {
+            binary data = saved.saveToMemory();
+            assertEq("Ada", PdfRenderer::extractTextFromData(data, 0));
+            assertEq("Ada", PdfRenderer::extractTextFromData(data, 1));
+        }
+    }
+}

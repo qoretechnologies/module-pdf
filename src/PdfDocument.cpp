@@ -26,6 +26,7 @@
 #include "PdfDocument.h"
 #include "pdf-module.h"
 
+#include <qpdf/QPDFAcroFormDocumentHelper.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFExc.hh>
 
@@ -276,6 +277,32 @@ void QorePdfDocument::rotatePages(const QoreListNode* pages, int degrees, Except
     }
 }
 
+// A page copy alone leaves its form widgets outside the destination AcroForm.
+// Keep one destination helper across inputs so qpdf can resolve name collisions.
+static void appendDocument(QPDF& dest, QPDFPageDocumentHelper& pages, QPDFAcroFormDocumentHelper& forms,
+        QPDF& input, bool first) {
+    if (first) {
+        auto info = input.getTrailer().getKey("/Info");
+        if (info.isDictionary()) {
+            if (!info.isIndirect()) {
+                info = input.makeIndirectObject(info);
+            }
+            dest.getTrailer().replaceKey("/Info", dest.copyForeignObject(info));
+        }
+        auto xmp = input.getRoot().getKey("/Metadata");
+        if (xmp.isStream()) {
+            dest.getRoot().replaceKey("/Metadata", dest.copyForeignObject(xmp));
+        }
+    }
+
+    QPDFPageDocumentHelper sourcePages(input);
+    QPDFAcroFormDocumentHelper sourceForms(input);
+    for (auto& page : sourcePages.getAllPages()) {
+        pages.addPage(page, false);
+        forms.fixCopiedAnnotations(dest.getAllPages().back(), page.getObjectHandle(), sourceForms);
+    }
+}
+
 QorePdfDocument* QorePdfDocument::merge(const QoreListNode* inputs, const std::string& pwd,
         ExceptionSink* xsink) {
     if (!inputs || inputs->size() == 0) {
@@ -297,6 +324,7 @@ QorePdfDocument* QorePdfDocument::merge(const QoreListNode* inputs, const std::s
         auto out_qpdf = std::make_unique<QPDF>();
         out_qpdf->emptyPDF();
         QPDFPageDocumentHelper out_pdh(*out_qpdf);
+        QPDFAcroFormDocumentHelper forms(*out_qpdf);
 
         for (size_t i = 0; i < inputs->size(); ++i) {
             if (qore_check_cancel(xsink, "PDF document merge")) {
@@ -314,10 +342,7 @@ QorePdfDocument* QorePdfDocument::merge(const QoreListNode* inputs, const std::s
             QPDF in_qpdf;
             in_qpdf.setSuppressWarnings(true);
             in_qpdf.processFile(path->c_str(), pwd.empty() ? nullptr : pwd.c_str());
-            QPDFPageDocumentHelper in_pdh(in_qpdf);
-            for (auto& page : in_pdh.getAllPages()) {
-                out_pdh.addPage(page, false);
-            }
+            appendDocument(*out_qpdf, out_pdh, forms, in_qpdf, i == 0);
         }
 
         return new QorePdfDocument(std::move(out_qpdf));
@@ -356,6 +381,7 @@ QorePdfDocument* QorePdfDocument::mergeWithWarnings(const QoreListNode* inputs, 
         auto out_qpdf = std::make_unique<QPDF>();
         out_qpdf->emptyPDF();
         QPDFPageDocumentHelper out_pdh(*out_qpdf);
+        QPDFAcroFormDocumentHelper forms(*out_qpdf);
 
         for (size_t i = 0; i < inputs->size(); ++i) {
             if (qore_check_cancel(xsink, "PDF document merge")) {
@@ -381,10 +407,7 @@ QorePdfDocument* QorePdfDocument::mergeWithWarnings(const QoreListNode* inputs, 
             }
             input_warnings->deref(xsink);
 
-            QPDFPageDocumentHelper in_pdh(in_qpdf);
-            for (auto& page : in_pdh.getAllPages()) {
-                out_pdh.addPage(page, false);
-            }
+            appendDocument(*out_qpdf, out_pdh, forms, in_qpdf, i == 0);
         }
 
         return new QorePdfDocument(std::move(out_qpdf));

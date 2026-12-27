@@ -500,6 +500,24 @@ void QorePdfEditor::drawImageFromData(int pageIndex, const BinaryNode* imageData
     }
 }
 
+// Split before measuring or encoding. Keep empty lines and whitespace, including
+// a trailing line break, and count a CRLF pair as a single break.
+static std::vector<std::string> splitTextLines(const std::string& text) {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (true) {
+        size_t end = text.find_first_of("\r\n", start);
+        lines.push_back(text.substr(start, end - start));
+        if (end == std::string::npos) {
+            return lines;
+        }
+        start = end + 1;
+        if (text[end] == '\r' && start < text.size() && text[start] == '\n') {
+            ++start;
+        }
+    }
+}
+
 void QorePdfEditor::drawText(int pageIndex, const std::string& text,
                              double x, double y, const QoreHashNode* style,
                              double rotation, double opacity, ExceptionSink* xsink) {
@@ -647,12 +665,14 @@ void QorePdfEditor::drawText(int pageIndex, const std::string& text,
             }
         }
 
-        // Wrap text if max_width is specified
-        std::vector<std::string> lines;
+        auto lines = splitTextLines(text);
         if (maxWidth > 0) {
-            lines = wrapText(text, font, fontSize, painter.TextState, maxWidth);
-        } else {
-            lines.push_back(text);
+            std::vector<std::string> wrapped;
+            for (const auto& line : lines) {
+                auto parts = wrapText(line, font, fontSize, painter.TextState, maxWidth);
+                wrapped.insert(wrapped.end(), parts.begin(), parts.end());
+            }
+            lines.swap(wrapped);
         }
 
         // Calculate total height for vertical alignment
@@ -693,6 +713,11 @@ void QorePdfEditor::drawText(int pageIndex, const std::string& text,
                 break;
             }
 
+            if (line.empty()) {
+                currentY -= lineSpacing;
+                heightUsed += lineSpacing;
+                continue;
+            }
             double lineWidth = font.GetStringLength(line, painter.TextState);
 
             // Apply horizontal alignment
@@ -865,7 +890,7 @@ std::vector<std::string> QorePdfEditor::wrapText(const std::string& text, PoDoFo
     for (size_t i = 0; i <= text.size(); ++i) {
         char c = (i < text.size()) ? text[i] : '\0';
 
-        if (c == ' ' || c == '\n' || c == '\0') {
+        if (c == ' ' || c == '\0') {
             // End of word
             if (!currentWord.empty()) {
                 std::string testLine = currentLine.empty() ? currentWord : (currentLine + " " + currentWord);
@@ -883,11 +908,18 @@ std::vector<std::string> QorePdfEditor::wrapText(const std::string& text, PoDoFo
                     if (wordWidth > maxWidth) {
                         // Break word character by character
                         std::string partialWord;
-                        for (char wc : currentWord) {
-                            std::string testPart = partialWord + wc;
+                        // Measure whole UTF-8 code points. A byte prefix is not valid font input.
+                        for (size_t start = 0; start < currentWord.size();) {
+                            size_t end = start + 1;
+                            while (end < currentWord.size() && (currentWord[end] & 0xc0) == 0x80) {
+                                ++end;
+                            }
+                            auto ch = currentWord.substr(start, end - start);
+                            start = end;
+                            std::string testPart = partialWord + ch;
                             if (font.GetStringLength(testPart, state) > maxWidth && !partialWord.empty()) {
                                 lines.push_back(partialWord);
-                                partialWord = std::string(1, wc);
+                                partialWord = ch;
                             } else {
                                 partialWord = testPart;
                             }
@@ -899,19 +931,13 @@ std::vector<std::string> QorePdfEditor::wrapText(const std::string& text, PoDoFo
                 }
                 currentWord.clear();
             }
-
-            // Handle explicit newlines
-            if (c == '\n') {
-                lines.push_back(currentLine);
-                currentLine.clear();
-            }
         } else {
             currentWord += c;
         }
     }
 
     // Add remaining text
-    if (!currentLine.empty()) {
+    if (!currentLine.empty() || lines.empty()) {
         lines.push_back(currentLine);
     }
 
@@ -960,6 +986,36 @@ PoDoFo::PdfFieldType QorePdfEditor::stringToFieldType(const std::string& type) {
     return PoDoFo::PdfFieldType::Unknown;
 }
 
+// PoDoFo's AcroForm entries and page annotations are separate wrappers, even
+// when they share one PDF object. A field can also have several child widgets.
+using FieldWidgets = std::map<PoDoFo::PdfReference, std::vector<PoDoFo::PdfAnnotation*>>;
+
+static FieldWidgets collectFieldWidgets(PoDoFo::PdfMemDocument& doc) {
+    FieldWidgets widgets;
+    auto& pages = doc.GetPages();
+    for (unsigned i = 0; i < pages.GetCount(); ++i) {
+        for (auto* annot : pages.GetPageAt(i).GetAnnotations()) {
+            if (!annot || annot->GetType() != PoDoFo::PdfAnnotationType::Widget) {
+                continue;
+            }
+            auto& obj = annot->GetObject();
+            auto* parent = obj.GetDictionary().FindKey("Parent");
+            widgets[(parent ? *parent : obj).GetIndirectReference()].push_back(annot);
+        }
+    }
+    return widgets;
+}
+
+// Value accessors in PoDoFo require a terminal field. For a field with
+// several widgets the terminal field inherits the value from its parent.
+static PoDoFo::PdfField* terminalField(PoDoFo::PdfField* field,
+        const std::vector<PoDoFo::PdfAnnotation*>& placements) {
+    if (!placements.empty() && field->GetObject().GetDictionary().HasKey("Kids")) {
+        return &static_cast<PoDoFo::PdfAnnotationWidget*>(placements.front())->GetField();
+    }
+    return field;
+}
+
 QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
     if (!doc) {
         pdf_error(xsink, "document not loaded");
@@ -971,6 +1027,7 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
 
         PoDoFo::PdfAcroForm& acroForm = doc->GetOrCreateAcroForm();
 
+        auto widgets = collectFieldWidgets(*doc);
         for (auto* field : acroForm) {
             if (!field) {
                 continue;
@@ -988,6 +1045,8 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
             fieldInfo->setKeyValue("read_only", field->IsReadOnly(), xsink);
             fieldInfo->setKeyValue("required", field->IsRequired(), xsink);
 
+            auto& placements = widgets[field->GetObject().GetIndirectReference()];
+            field = terminalField(field, placements);
             // Get field value based on type
             switch (fieldType) {
                 case PoDoFo::PdfFieldType::TextBox: {
@@ -1063,9 +1122,8 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
                     break;
             }
 
-            // Try to get rectangle information from the widget
-            if (auto* widget = field->GetWidget()) {
-                PoDoFo::Rect rect = widget->GetRect();
+            if (!placements.empty()) {
+                PoDoFo::Rect rect = placements.front()->GetRect();
                 ReferenceHolder<QoreHashNode> rectInfo(new QoreHashNode(autoTypeInfo), xsink);
                 rectInfo->setKeyValue("x", rect.X, xsink);
                 rectInfo->setKeyValue("y", rect.Y, xsink);
@@ -1394,79 +1452,69 @@ void QorePdfEditor::flattenFormFields(ExceptionSink* xsink) {
 
     try {
         PoDoFo::PdfAcroForm& acroForm = doc->GetOrCreateAcroForm();
-        // PoDoFo doesn't have a built-in flatten method, so we need to draw field values
-        // as static content and then remove the fields
-
-        // Collect indices of fields to remove (in reverse order to avoid index shifting)
-        std::vector<unsigned> indicesToRemove;
-
-        unsigned fieldCount = acroForm.GetFieldCount();
-        for (unsigned i = 0; i < fieldCount; ++i) {
-            PoDoFo::PdfField& field = acroForm.GetFieldAt(i);
-
-            if (field.GetType() == PoDoFo::PdfFieldType::TextBox) {
-                auto* textBox = dynamic_cast<PoDoFo::PdfTextBox*>(&field);
-                if (textBox) {
-                    auto text = textBox->GetText();
-                    if (text.has_value() && !text.value().IsEmpty()) {
-                        // Get field rectangle from widget
-                        if (auto* widget = field.GetWidget()) {
-                            PoDoFo::Rect rect = widget->GetRect();
-
-                            // Get the page this widget is on
-                            PoDoFo::PdfPage* page = widget->GetPage();
-                            if (page) {
-                                // Draw the text at the field location
-                                PoDoFo::PdfPainter painter;
-                                painter.SetCanvas(*page);
-
-                                // Use default font
-                                PoDoFo::PdfFontCreateParams params;
-                                PoDoFo::PdfFont& font = doc->GetFonts().GetStandard14Font(
-                                    PoDoFo::PdfStandard14FontType::Helvetica, params);
-                                painter.TextState.SetFont(font, 10.0);
-
-                                // Draw text inside the field bounds
-                                std::string textStr(text.value().GetString());
-                                painter.DrawText(textStr, rect.X + 2, rect.Y + rect.Height - 12);
-                                painter.FinishDrawing();
-                            }
-                        }
-                    }
-                    indicesToRemove.push_back(i);
+        auto widgets = collectFieldWidgets(*doc);
+        std::vector<std::pair<PoDoFo::PdfPage*, PoDoFo::PdfReference>> flattened;
+        for (auto* field : acroForm) {
+            if (!field) {
+                continue;
+            }
+            auto& placements = widgets[field->GetObject().GetIndirectReference()];
+            field = terminalField(field, placements);
+            std::string value;
+            bool checked = false;
+            if (auto* box = dynamic_cast<PoDoFo::PdfTextBox*>(field)) {
+                auto text = box->GetText();
+                if (text.has_value() && !box->IsPasswordField()) {
+                    value = text.value().GetString();
                 }
-            } else if (field.GetType() == PoDoFo::PdfFieldType::CheckBox) {
-                auto* checkBox = dynamic_cast<PoDoFo::PdfCheckBox*>(&field);
-                if (checkBox && checkBox->IsChecked()) {
-                    // Draw a checkmark for checked boxes
-                    if (auto* widget = field.GetWidget()) {
-                        PoDoFo::Rect rect = widget->GetRect();
-                        PoDoFo::PdfPage* page = widget->GetPage();
-                        if (page) {
-                            PoDoFo::PdfPainter painter;
-                            painter.SetCanvas(*page);
-
-                            PoDoFo::PdfFontCreateParams params;
-                            PoDoFo::PdfFont& font = doc->GetFonts().GetStandard14Font(
-                                PoDoFo::PdfStandard14FontType::ZapfDingbats, params);
-                            painter.TextState.SetFont(font, std::min(rect.Width, rect.Height) * 0.8);
-
-                            // ZapfDingbats checkmark character
-                            painter.DrawText("\x34", rect.X + 2, rect.Y + 2);
-                            painter.FinishDrawing();
-                        }
+            } else if (auto* box = dynamic_cast<PoDoFo::PdfCheckBox*>(field)) {
+                checked = box->IsChecked();
+            } else if (auto* choice = dynamic_cast<PoDoFo::PdChoiceField*>(field)) {
+                int index = choice->GetSelectedIndex();
+                if (index >= 0) {
+                    auto label = choice->GetItemDisplayText(index);
+                    if (label.has_value()) {
+                        value = label.value().GetString();
                     }
                 }
-                indicesToRemove.push_back(i);
-            } else {
-                // Remove all other field types as well (combo, list, radio, button, signature)
-                indicesToRemove.push_back(i);
+            }
+
+            if (placements.empty() && (!value.empty() || checked)) {
+                pdf_error(xsink, "cannot flatten a populated field without a page widget");
+                return;
+            }
+            for (auto* widget : placements) {
+                flattened.emplace_back(&widget->MustGetPage(), widget->GetObject().GetIndirectReference());
+                if (value.empty() && !checked) {
+                    continue;
+                }
+                auto rect = widget->GetRect();
+                PoDoFo::PdfPainter painter;
+                painter.SetCanvas(widget->MustGetPage());
+                if (checked) {
+                    painter.DrawLine(rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height);
+                    painter.DrawLine(rect.X, rect.Y + rect.Height, rect.X + rect.Width, rect.Y);
+                } else {
+                    auto& font = doc->GetFonts().GetStandard14Font(PoDoFo::PdfStandard14FontType::Helvetica);
+                    painter.TextState.SetFont(font, 10.0);
+                    double y = rect.Y + rect.Height - 12;
+                    for (const auto& line : splitTextLines(value)) {
+                        if (!line.empty()) {
+                            painter.DrawText(line, rect.X + 2, y);
+                        }
+                        y -= 12;
+                    }
+                }
+                painter.FinishDrawing();
             }
         }
 
-        // Remove fields in reverse order to avoid index shifting issues
-        for (auto it = indicesToRemove.rbegin(); it != indicesToRemove.rend(); ++it) {
-            acroForm.RemoveFieldAt(*it);
+        // Keep the fields intact until every value has been painted.
+        for (auto& [page, ref] : flattened) {
+            page->GetAnnotations().RemoveAnnot(ref);
+        }
+        while (acroForm.GetFieldCount()) {
+            acroForm.RemoveFieldAt(acroForm.GetFieldCount() - 1);
         }
     } catch (const std::exception& e) {
         pdf_error(xsink, e.what());
