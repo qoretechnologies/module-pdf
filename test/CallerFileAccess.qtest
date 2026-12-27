@@ -34,6 +34,7 @@
 %requires Util
 %requires FsUtil
 %requires DataProvider
+%requires FileLocationHandler
 %requires pdf
 %requires PdfDataProvider
 %requires PdfLentUser
@@ -162,6 +163,9 @@ string sub lent_call(object obj, string method, softlist<auto> args) {
     }
 
     private {
+        #! schemes that the test registers with the handler of http locations
+        const OtherSchemes = ("x-caller-file-access", "x.caller+file");
+
         #! the directory of the test
         string dir;
         #! a PDF document
@@ -179,6 +183,7 @@ string sub lent_call(object obj, string method, softlist<auto> args) {
     }
 
     constructor() : QUnit::Test("CallerFileAccess", "1.0", \ARGV) {
+        map FileLocationHandler::registerHandler($1, FileLocationHandler::getHandler("http")), OtherSchemes;
         dir = make_tmp_dir("pdf-caller-file-access-");
         # a relative path is used in the current directory
         mkdir(dir + "/cwd");
@@ -383,6 +388,23 @@ string sub lent_call(object obj, string method, softlist<auto> args) {
             {"location": url}), "nofs lent conn location with options " + mode);
         assertNeq("ok", getProgram("nofs", mode).callFunction("request", "document/info", {"location": url}),
             "nofs conn location with options " + mode);
+        # also with an option that has a functional domain which the code is not restricted from
+        foreach string conn_scheme in ("conn", "connection") {
+            foreach hash<auto> i in ({"nofs": "proxy=http://127.0.0.1:1"}, {"nonet": "ssl_cert_path=/etc/hostname"}) {
+                string kind = i.firstKey();
+                url = sprintf("%s://no-such-connection/x{%s,timeout=1000}", conn_scheme, i.firstValue());
+                assertEq("PERMISSION-DENIED", getProgram(kind, mode).callFunction("lent_request",
+                    getLeaf("document/info"), {"location": url}), sprintf("%s lent %s %s", kind, url, mode));
+            }
+        }
+        # the handler of a scheme with any character that FileLocationHandler accepts decides
+        foreach string other_scheme in (OtherSchemes) {
+            url = other_scheme + "://127.0.0.1:1/x";
+            assertEq("PERMISSION-DENIED", getProgram("nonet", mode).callFunction("lent_request",
+                getLeaf("document/info"), {"location": url}), sprintf("nonet lent %s %s", url, mode));
+            assertNeq("PERMISSION-DENIED", getProgram("nofs", mode).callFunction("lent_request",
+                getLeaf("document/info"), {"location": url}), sprintf("nofs lent %s %s", url, mode));
+        }
         # without options, the connection decides
         assertNeq("PERMISSION-DENIED", getProgram("nofs", mode).callFunction("lent_request", getLeaf("document/info"),
             {"location": "conn://no-such-connection/x"}), "nofs lent conn location " + mode);
@@ -392,6 +414,9 @@ string sub lent_call(object obj, string method, softlist<auto> args) {
         # options that cannot be parsed
         assertEq("LOCATION-ERROR", getProgram("nofs", mode).callFunction("lent_request", getLeaf("document/info"),
             {"location": "file:///x{(1,2)}"}), "nofs lent location with invalid options " + mode);
+        # an option with a value that is not a literal
+        assertEq("PARSE-ERROR", getProgram("nofs", mode).callFunction("lent_request", getLeaf("document/info"),
+            {"location": "file:///x{encoding=(%EVAL=1+2)}"}), "nofs lent location without a literal value " + mode);
     }
 
     #! the public helper methods of PdfActionBase refuse the paths of restricted callers
