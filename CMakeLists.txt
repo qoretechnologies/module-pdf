@@ -127,11 +127,6 @@ set(CPP_SRC
 
 qore_wrap_qpp_value(QPP_SOURCES METALIST QPP_META_SRC ${QPP_SRC})
 
-foreach (it ${QPP_SOURCES})
-    GET_FILENAME_COMPONENT(_outfile ${it} NAME_WE)
-    set(QPP_DOX ${QPP_DOX} ${CMAKE_CURRENT_BINARY_DIR}/${_outfile}.dox.h)
-endforeach()
-
 set(module_name "pdf")
 
 set(QMOD
@@ -201,9 +196,6 @@ endif()
 string(REPLACE ";" " " QPDF_CFLAGS "${QPDF_CFLAGS}")
 string(REPLACE ";" " " PODOFO_CFLAGS "${PODOFO_CFLAGS}")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${QPDF_CFLAGS} ${PODOFO_CFLAGS}")
-
-set(MODULE_DOX_INPUT ${CMAKE_CURRENT_BINARY_DIR}/mainpage.dox ${QPP_DOX})
-string(REPLACE ";" " " MODULE_DOX_INPUT "${MODULE_DOX_INPUT}")
 
 if (DEFINED ENV{DOXYGEN_EXECUTABLE})
     set(DOXYGEN_EXECUTABLE $ENV{DOXYGEN_EXECUTABLE})
