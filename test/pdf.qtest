@@ -62,6 +62,8 @@ public class PdfTest inherits QUnit::Test {
         addTestCase("Split failure ownership", \splitFailureOwnershipTest());
         addTestCase("Error messages with format characters", \errorFormatCharactersTest());
 
+        addTestCase("module version matches CMakeLists.txt", \moduleVersionTest());
+
         set_return_value(main());
     }
 
@@ -771,5 +773,18 @@ public class PdfTest inherits QUnit::Test {
                 assertRegex("/%d%s%n/" + h.name, ex.desc, h.desc + ": the path is in the message as it is");
             }
         }
+    }
+
+    moduleVersionTest() {
+        string cmake = ReadOnlyFile::readTextFile(get_script_dir() + "/../CMakeLists.txt");
+        *list<*string> maj = (cmake =~ x/set\s*\(\s*VERSION_MAJOR\s+"?(\d+)"?\s*\)/);
+        *list<*string> min = (cmake =~ x/set\s*\(\s*VERSION_MINOR\s+"?(\d+)"?\s*\)/);
+        *list<*string> pat = (cmake =~ x/set\s*\(\s*VERSION_PATCH\s+"?(\d+)"?\s*\)/);
+        assertEq(1, maj.size(), "VERSION_MAJOR found in CMakeLists.txt");
+        assertEq(1, min.size(), "VERSION_MINOR found in CMakeLists.txt");
+        assertEq(1, pat.size(), "VERSION_PATCH found in CMakeLists.txt");
+        string expected = sprintf("%s.%s.%s", maj[0], min[0], pat[0]);
+        assertEq(expected, get_module_hash().pdf.version,
+            "pdf module reports the version from CMakeLists.txt");
     }
 }
