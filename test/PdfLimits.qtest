@@ -118,6 +118,8 @@ string sub spawn() {
         addTestCase("operations and results", \operationTest());
         addTestCase("documents as data", \dataTest());
         addTestCase("fonts as data", \fontDataTest());
+        addTestCase("an empty path is no path", \emptyPathTest());
+        addTestCase("an empty font with skip_page_errors", \emptyFontTest());
         addTestCase("the child reads no file or location", \childFilesTest());
         addTestCase("input limit and large inputs", \inputTest());
         addTestCase("the processor time of sending large documents", \inputTimeTest());
@@ -445,8 +447,12 @@ string sub spawn() {
         start = now_us();
         assertEq(1, PdfLimits::run("document-info", {"data": large}).page_count);
         assertLt(20s, now_us() - start, "a 200 MB document is sent in less than 20 seconds");
-        # editing it needs more than the memory limit: the C++ allocation failure of the libraries is too-large
-        checkLimit(PdfLimits::ReasonTooLarge, \PdfLimits::run(), "encrypt", {"data": large, "owner_password": "o"});
+        # editing it needs more than the memory limit: the C++ allocation failure of the libraries is too-large; the
+        # memory limit holds on Linux only
+        if (PlatformOS == "Linux") {
+            checkLimit(PdfLimits::ReasonTooLarge, \PdfLimits::run(), "encrypt",
+                {"data": large, "owner_password": "o"});
+        }
         # and a result of 100 MB comes back
         large = largeDocument(100 * 1024 * 1024);
         start = now_us();
@@ -1325,6 +1331,7 @@ string sub spawn() {
         is not a cancellation point yet.
     */
     childEndTest() {
+        needPdfium();
         needProc();
         binary slow = PdfLimitsTestDocs::pathDocument(8 * 1024 * 1024, 512);
 
@@ -1823,9 +1830,7 @@ string sub spawn() {
         AbstractDataProvider dp = new PdfAddTextDataProvider();
         assertThrows("PDF-ERROR", \dp.doRequest(), {"data": pdf_data, "return_data": True,
             "text": {"text": "x", "style": {"font": {"font_data": binary("not a font")}}}});
-        # the DejaVu font where Debian and Ubuntu, Alpine, and Arch or Fedora install it
-        *string font = (select ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"), is_file($1))[0];
+        *string font = getFontFile();
         if (!font) {
             testSkip("no TrueType font found");
         }
@@ -1839,6 +1844,69 @@ string sub spawn() {
         if (PdfRenderer::isAvailable()) {
             assertRegex("font as path", PdfRenderer::extractTextFromData(rv.data, 0));
         }
+    }
+
+    #! an image or font with an empty path and data is used as one with data alone
+    emptyPathTest() {
+        hash<auto> image = {"image_path": "", "image_data": Png};
+        foreach hash<auto> req in ((
+                {"image": image},
+                {"placements": ({"image_data": Png}, image)},
+            )) {
+            hash<auto> rv = (new PdfAddImageDataProvider()).doRequest({"data": pdf_data, "return_data": True} + req);
+            assertTrue(rv.success, sprintf("add-image: %y", keys req));
+            assertEq(pageCount(pdf_data), pageCount(rv.data));
+        }
+        assertTrue((new PdfAddWatermarkDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "watermark": {"type": "image"} + image}).success, "add-watermark");
+        assertTrue((new PdfAddSignatureFieldDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "signature": image}).success, "add-signature-field");
+        # without data there is no image
+        assertThrows("PDF-ERROR", "image_path or image_data is required", \(new PdfAddImageDataProvider()).doRequest(),
+            {"data": pdf_data, "return_data": True, "image": {"image_path": "", "page": 0}});
+
+        # a font with an empty path and nothing else is the standard font
+        assertTrue((new PdfAddTextDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "text": {"text": "x", "style": {"font": {"font_path": ""}}}}).success, "add-text: standard font");
+        *string file = getFontFile();
+        if (!file) {
+            testSkip("no TrueType font found");
+        }
+        hash<auto> font = {"font_path": "", "font_data": ReadOnlyFile::readBinaryFile(file)};
+        hash<auto> rv = (new PdfAddTextDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "placements": ({"text": "empty path", "style": {"font": font}},)});
+        assertTrue(rv.success, "add-text: font data");
+        if (PdfRenderer::isAvailable()) {
+            assertRegex("empty path", PdfRenderer::extractTextFromData(rv.data, 0));
+        }
+        assertTrue((new PdfAddWatermarkDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "watermark": {"type": "text", "text": "w", "font": font}}).success, "add-watermark: font data");
+        assertTrue((new PdfAddSignatureFieldDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "signature": {"label": "x", "label_font": font}}).success, "add-signature-field: font data");
+    }
+
+    #! an empty font is refused before a page is changed, also if errors of pages are skipped
+    emptyFontTest() {
+        string output = tmp + "/empty-font.pdf";
+        foreach hash<auto> font in (({"font_data": binary()}, {"font_path": "", "font_data": binary()})) {
+            assertThrows("PDF-ERROR", "failed to load font", \(new PdfAddTextDataProvider()).doRequest(),
+                {"data": pdf_data, "output_path": output, "skip_page_errors": True, "placements": (
+                    {"text": "first"},
+                    {"text": "second", "style": {"font": font}},
+                )});
+            assertFalse(is_file(output), "no output is written");
+        }
+    }
+
+    #! returns the number of pages of a document
+    private int pageCount(binary data) {
+        return (new PdfDocument(data)).pageCount();
+    }
+
+    #! returns the DejaVu font where Debian and Ubuntu, Alpine, and Arch or Fedora install it
+    private *string getFontFile() {
+        return (select ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"), is_file($1))[0];
     }
 
     #! checks that a call is refused with the given reason

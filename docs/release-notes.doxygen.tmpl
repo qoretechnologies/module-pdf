@@ -11,7 +11,8 @@
       the text of every page and opens the document once
     - @ref Qore::Pdf::PdfRenderer::renderPageFromData() "PdfRenderer::renderPageFromData()" takes a \c max_pixels
       limit, and @ref Qore::Pdf::PdfFontSpec "PdfFontSpec" a \c font_data font
-    - an \c output_path or \c input_path of \c "0" is used as a path by every action
+    - an \c output_path, \c input_path or \c image_path of \c "0" is used as a path by every action; an empty
+      \c image_path or \c font_path is no path: \c image_data or \c font_data is used
     - an allocation failure in the PDF libraries raises \c MEMORY-ALLOCATION-ERROR in the PDF classes, not
       \c PDF-ERROR
 

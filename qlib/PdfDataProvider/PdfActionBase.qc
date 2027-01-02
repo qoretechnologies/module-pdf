@@ -603,25 +603,31 @@ public class PdfActionBase inherits AbstractDataProvider {
     }
 
     #! Returns an image specification for the child process, with the image file read as \c image_data
-    /** @param image the image specification
+    /** An empty \c image_path is no path: it is removed, and \c image_data is used.
+
+        @param image the image specification
 
         @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
         restricted from the \c FILESYSTEM functional domain; see checkCallerPaths()
         @throw PDF-ERROR the image file cannot be read
     */
     static *hash<auto> imageForChild(*hash<auto> image) {
-        if (!image.image_path) {
+        if (!exists image.image_path) {
             return image;
         }
         # the caller's hash can have a narrower value type (ex: hash<string, string>)
         hash<auto> spec = PdfActionBase::untypedCopy(image);
-        spec.image_data = PdfActionBase::readFileForChild(spec.image_path, "image");
+        # a path is tested with val(): "0" is a path
+        if (spec.image_path.val()) {
+            spec.image_data = PdfActionBase::readFileForChild(spec.image_path, "image");
+        }
         remove spec.image_path;
         return spec;
     }
 
     #! Returns a font specification for the child process, with the font file read as \c font_data
-    /** The font file is read here, as the calling code may read it: the child process gets no path.
+    /** The font file is read here, as the calling code may read it: the child process gets no path. An empty
+        \c font_path is no path: it is removed, and the other members are used.
 
         @param spec the font specification
 
@@ -630,12 +636,14 @@ public class PdfActionBase inherits AbstractDataProvider {
         @throw PDF-ERROR the font file cannot be read
     */
     static *hash<auto> fontForChild(*hash<auto> spec) {
-        if (!spec.font_path.val()) {
+        if (!exists spec.font_path) {
             return spec;
         }
         # the caller's hash can have a narrower value type (ex: hash<string, string>)
         hash<auto> font = PdfActionBase::untypedCopy(spec);
-        font.font_data = PdfActionBase::readFileForChild(font.font_path, "font");
+        if (font.font_path.val()) {
+            font.font_data = PdfActionBase::readFileForChild(font.font_path, "font");
+        }
         remove font.font_path;
         return font;
     }
@@ -830,8 +838,8 @@ public class PdfActionBase inherits AbstractDataProvider {
             return;
         }
         hash<Qore::Pdf::PdfFontSpec> spec = cast<hash<Qore::Pdf::PdfFontSpec>>(font);
-        if (!spec.font_path.val() && spec.font_data) {
-            # a font given as data is probe-loaded as well
+        if (!spec.font_path.val() && exists spec.font_data) {
+            # a font given as data is probe-loaded as well, also empty data: drawing with it fails
             PdfWriter probe_writer();
             probe_writer.addBlankPage();
             PdfEditor probe_editor(probe_writer.saveToMemory());
