@@ -397,6 +397,11 @@ public class PdfLimits {
         if (rv.error) {
             throw rv.error.err, rv.error.desc, rv.error.arg;
         }
+        # a result is decoded in this process after the end of the child: its size is limited to MaxOutput, and it is
+        # not returned after the deadline
+        if (!PdfLimits::msLeft(end)) {
+            PdfLimits::refuse(ReasonTimeout, sprintf("the PDF operation took longer than %d seconds", MaxSeconds));
+        }
         return rv.result;
     }
 
@@ -430,7 +435,10 @@ public class PdfLimits {
                 PdfLimits::checkNested(operation, key, request{key});
             }
         }
-        if (PdfLimits::dataSize(request) > MaxInput) {
+        # the names of the operation's own fields are not counted: they are the fixed ones checked above
+        int size = 0;
+        map size += PdfLimits::dataSize($1), request.iterator();
+        if (size > MaxInput) {
             PdfLimits::refuse(ReasonTooLarge, sprintf("the input of the PDF operation exceeds %d bytes", MaxInput));
         }
     }
@@ -661,20 +669,12 @@ public class PdfLimits {
         if (pages > MaxPages) {
             PdfLimits::refuse(ReasonTooLarge, sprintf("the document has more than %d pages", MaxPages));
         }
-        list<hash<auto>> rv = ();
-        int size = 0;
-        for (int i = 0; i < pages; ++i) {
-            string text = PdfRenderer::extractTextFromData(data, i);
-            size += text.size();
-            if (size > MaxText) {
-                PdfLimits::refuse(ReasonTooLarge, sprintf("the text of the document exceeds %d bytes", MaxText));
-            }
-            push rv, {"page": i + 1, "text": text};
-        }
-        return rv;
+        # the document is opened once for all pages
+        list<string> text = PdfRenderer::extractTextOfPagesFromData(data, MaxPages, MaxText);
+        return map ("page": $# + 1, "text": $1), text;
     }
 
-    #! Returns the bytes of binary and string data in a value, in all of its hashes and lists
+    #! Returns the bytes of binary and string data in a value, in all of its hashes, with their keys, and lists
     private:internal static int dataSize(auto value) {
         switch (value.typeCode()) {
             case NT_BINARY:
@@ -683,7 +683,7 @@ public class PdfLimits {
             case NT_HASH: {
                 int size = 0;
                 foreach string k in (keys value) {
-                    size += PdfLimits::dataSize(value{k});
+                    size += k.size() + PdfLimits::dataSize(value{k});
                 }
                 return size;
             }

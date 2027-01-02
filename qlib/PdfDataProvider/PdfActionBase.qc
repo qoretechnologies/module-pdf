@@ -547,8 +547,8 @@ public class PdfActionBase inherits AbstractDataProvider {
         PdfActionBase::checkCallerPaths({"path": path}, ("path",));
         binary data;
         try {
-            # a FIFO or device would block or have no size: only a regular file is opened, and checked again once
-            # it is open
+            # a FIFO or device has no size: only a regular file is opened, without blocking if the path has become
+            # another file, and the open file is checked again
             *hash<StatInfo> st = hstat(path);
             if (!st) {
                 throw "PDF-ERROR", sprintf("cannot read %s file %y: %s", what, path, strerror());
@@ -556,7 +556,8 @@ public class PdfActionBase inherits AbstractDataProvider {
             if (st.type != "REGULAR") {
                 throw "PDF-ERROR", sprintf("cannot read %s file %y: it is not a regular file", what, path);
             }
-            ReadOnlyFile f(path);
+            File f();
+            f.open2(path, O_RDONLY | O_NONBLOCK);
             hash<StatInfo> info = f.hstat();
             if (info.type != "REGULAR") {
                 throw "PDF-ERROR", sprintf("cannot read %s file %y: it is not a regular file", what, path);

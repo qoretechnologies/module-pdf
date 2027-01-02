@@ -73,17 +73,7 @@ public class PdfRenderPageDataProvider inherits AbstractDataProvider {
             throw "PDF-ERROR", "page_index must be non-negative";
         }
 
-        int dpi = 150;
-        if (request.dpi) {
-            dpi = request.dpi;
-        }
-        if (dpi <= 0) {
-            throw "PDF-ERROR", "dpi must be positive";
-        }
-        if (dpi > PdfLimits::MaxDpi) {
-            PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("dpi %d exceeds the limit of %d", dpi,
-                PdfLimits::MaxDpi));
-        }
+        int dpi = getDpi(request);
 
         @debug("rendering page: input_path=%y location=%y has_data=%y page=%d dpi=%d",
             request.input_path, request.location, exists request.data, request.page_index, dpi);
@@ -125,7 +115,20 @@ public class PdfRenderPageDataProvider inherits AbstractDataProvider {
     #! Renders a page of a document given as data; runs in the child process (see PdfLimits)
     static hash<auto> compute(hash<auto> request) {
         return PdfRenderer::renderPageFromData(PdfActionBase::getRendererData(request), request.page_index,
-            request.dpi, PdfLimits::MaxPixels);
+            getDpi(request), PdfLimits::MaxPixels);
+    }
+
+    #! Returns the resolution of a request, which is checked before the child is started and in the child
+    private:internal static int getDpi(hash<auto> request) {
+        int dpi = request.dpi ? request.dpi : 150;
+        if (dpi <= 0) {
+            throw "PDF-ERROR", "dpi must be positive";
+        }
+        if (dpi > PdfLimits::MaxDpi) {
+            PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("dpi %d exceeds the limit of %d", dpi,
+                PdfLimits::MaxDpi));
+        }
+        return dpi;
     }
 }
 }

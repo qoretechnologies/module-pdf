@@ -40,6 +40,8 @@ public:
     static QoreStringNode* extractText(const std::string& path, int page_index, ExceptionSink* xsink);
     static QoreStringNode* extractTextFromData(const BinaryNode* data, int page_index,
             ExceptionSink* xsink);
+    static QoreListNode* extractTextOfPagesFromData(const BinaryNode* data, int64 max_pages, int64 max_size,
+            ExceptionSink* xsink);
 };
 
 #endif

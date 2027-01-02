@@ -37,13 +37,26 @@ static void pdf_error(ExceptionSink* xsink, const char* msg) {
     xsink->raiseException("PDF-ERROR", "%s", msg);
 }
 
-static void pdf_error(ExceptionSink* xsink, const std::exception& e) {
+static bool is_out_of_memory(const std::exception& e) {
     const PoDoFo::PdfError* pe = dynamic_cast<const PoDoFo::PdfError*>(&e);
-    pdf_raise(xsink, e, pe && pe->GetCode() == PoDoFo::PdfErrorCode::OutOfMemory);
+    return pe && pe->GetCode() == PoDoFo::PdfErrorCode::OutOfMemory;
+}
+
+static void pdf_error(ExceptionSink* xsink, const std::exception& e) {
+    pdf_raise(xsink, e, is_out_of_memory(e));
 }
 
 static void pdf_error(ExceptionSink* xsink, const std::string& msg) {
     xsink->raiseException("PDF-ERROR", "%s", msg.c_str());
+}
+
+// a failed allocation stays MEMORY-ALLOCATION-ERROR; any other error says that the font cannot be loaded
+static void pdf_font_error(ExceptionSink* xsink, const std::exception& e) {
+    if (is_out_of_memory(e) || dynamic_cast<const std::bad_alloc*>(&e)) {
+        pdf_raise(xsink, e, true);
+        return;
+    }
+    pdf_error(xsink, std::string("failed to load font: ") + e.what());
 }
 
 // Named colors mapping
@@ -295,7 +308,7 @@ PoDoFo::PdfFont& QorePdfEditor::getFont(const QoreHashNode* fontSpec, ExceptionS
         try {
             return doc->GetFonts().GetOrCreateFont(fontPath, params);
         } catch (const std::exception& e) {
-            pdf_error(xsink, std::string("failed to load font: ") + e.what());
+            pdf_font_error(xsink, e);
             return doc->GetFonts().GetStandard14Font(fontType, params);
         }
     }
@@ -315,7 +328,7 @@ PoDoFo::PdfFont& QorePdfEditor::getFont(const QoreHashNode* fontSpec, ExceptionS
             }
             return doc->GetFonts().GetOrCreateFont(std::move(metrics), params);
         } catch (const std::exception& e) {
-            pdf_error(xsink, std::string("failed to load font: ") + e.what());
+            pdf_font_error(xsink, e);
             return doc->GetFonts().GetStandard14Font(fontType, params);
         }
     }
