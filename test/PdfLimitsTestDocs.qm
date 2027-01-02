@@ -37,25 +37,35 @@ public namespace PdfLimitsTestDocs {
 #! Returns a document whose pages share a stream that draws lines: \a size bytes of operators
 public binary sub pathDocument(int size, int pages, int page_size = 612) {
     string op = "0 0 m 1 1 l S\n";
-    return make(strmul(op, size / op.size()), pages, page_size, False);
+    return make(strmul(op, size / op.size()), pages, pageSize(page_size), False);
 }
 
 #! Returns a document whose pages share a stream that shows \a chars characters of text
 public binary sub textDocument(int chars, int pages) {
     # lines of 100 characters
     string line = "(" + strmul("a", 100) + ") Tj 0 -1 Td\n";
-    return make("BT /F1 1 Tf 0 700 Td\n" + strmul(line, chars / 100) + "ET\n", pages, 612, True);
+    return make("BT /F1 1 Tf 0 700 Td\n" + strmul(line, chars / 100) + "ET\n", pages, pageSize(612), True);
+}
+
+#! Returns a one-page document whose page has the given size, for example "612.5 792.5"
+public binary sub sizedDocument(string page_size) {
+    return make("0 0 m 1 1 l S\n", 1, page_size, False);
 }
 
 #! Returns a one-page text document that also holds a stream of random (incompressible) bytes, which no page uses
 /** @param size the bytes of the unused stream
 */
 public binary sub largeDocument(int size) {
-    return make("BT /F1 12 Tf 72 700 Td (large document) Tj ET\n", 1, 612, True, get_random_bytes(size));
+    return make("BT /F1 12 Tf 72 700 Td (large document) Tj ET\n", 1, pageSize(612), True, get_random_bytes(size));
+}
+
+#! Returns the width and height of a page: a letter page for 612, else a square one
+string sub pageSize(int width) {
+    return sprintf("%d %d", width, width == 612 ? 792 : width);
 }
 
 #! Returns a document with the given content stream on each page, and optionally an unused stream
-binary sub make(string content, int pages, int page_size, bool font, *binary filler) {
+binary sub make(string content, int pages, string page_size, bool font, *binary filler) {
     binary stream = compress(content);
     # an unused stream is referenced from the catalog, so that a saved document keeps it
     string catalog = filler
@@ -82,8 +92,8 @@ binary sub make(string content, int pages, int page_size, bool font, *binary fil
     string resources = font ? sprintf(" /Resources << /Font << /F1 %d 0 R >> >>", 4 + pages) : "";
     for (int i = 0; i < pages; ++i) {
         push offsets, out.size();
-        out += binary(sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 3 0 R%s >>"
-            "\nendobj\n", ++n, page_size, page_size == 612 ? 792 : page_size, resources));
+        out += binary(sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s] /Contents 3 0 R%s >>"
+            "\nendobj\n", ++n, page_size, resources));
     }
     if (font) {
         push offsets, out.size();

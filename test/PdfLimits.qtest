@@ -57,6 +57,8 @@ class PdfLimitsTest inherits QUnit::Test {
         const LimitMs = 1000;
         #! a processor time limit in ms that no operation reaches: only calls with such a limit are measured
         const CpuNoLimitMs = 600000;
+        #! the most children that startHeld() starts until one is stopped before it ends
+        const MaxStarts = 20;
         #! the least processor time in ms between the start of the child and the limit of cpuLimitTest()
         const CpuRoomMs = 10;
         #! the memory limits of sandboxMemoryLimitTest(), in bytes, and where they are exceeded (measured): 64 MiB while
@@ -118,6 +120,10 @@ string sub spawn() {
         addTestCase("fonts as data", \fontDataTest());
         addTestCase("the child reads no file or location", \childFilesTest());
         addTestCase("input limit and large inputs", \inputTest());
+        addTestCase("the processor time of sending large documents", \inputTimeTest());
+        addTestCase("the names in a request are a part of its input", \inputNamesTest());
+        addTestCase("the kept result of the child", \outputTest());
+        addTestCase("the text of all pages", \pagesTextTest());
         addTestCase("editing actions with overwrite", \overwriteTest());
         addTestCase("the child ends with the calling process", \childEndTest());
         addTestCase("no call makes the calling process a child", \parentStateTest());
@@ -250,8 +256,23 @@ string sub spawn() {
         return Serializable::deserialize(out.substr(out.size() - 36 - len, len));
     }
 
+    #! skips a case that needs PDFium
+    private needPdfium() {
+        if (!PdfRenderer::isAvailable()) {
+            testSkip("PDFium is not available");
+        }
+    }
+
+    #! skips a case that reads the processes of the system
+    private needProc() {
+        if (PlatformOS != "Linux") {
+            testSkip("the processes are read from /proc");
+        }
+    }
+
     #! a sandboxed caller gets the operation in a child, and cannot start a process itself
     governedTest() {
+        needPdfium();
         SandboxManager sm();
         sm.setFilesystemDefaultPolicy(False);
         Program p(PO_NEW_STYLE);
@@ -418,18 +439,6 @@ string sub spawn() {
         assertLt(10s, now_us() - start, "merge inputs are refused before they are read");
         map unlink($1), halves;
 
-        # large documents that do not compress are sent with little work in this process
-        foreach int mb in ((25, 50, 100)) {
-            binary doc = largeDocument(mb * 1024 * 1024);
-            float cpu = processorSeconds();
-            start = now_us();
-            assertEq(1, PdfLimits::run("document-info", {"data": doc}).page_count);
-            date took = now_us() - start;
-            cpu = processorSeconds() - cpu;
-            assertLt(10s, took, sprintf("%d MB in less than 10 seconds", mb));
-            assertLt(5.0, cpu, sprintf("%d MB with less than 5 seconds of processor time in this process", mb));
-        }
-
         # a large document that does not compress is sent to the child and answered well within the time limit: the
         # input and the result are passed in chunks
         binary large = largeDocument(200 * 1024 * 1024);
@@ -444,6 +453,37 @@ string sub spawn() {
         hash<auto> rv = PdfLimits::run("rotate", {"data": large, "degrees": 90, "pages": (0,)});
         assertGt(100 * 1024 * 1024, rv.data.size(), "the result has the size of the document");
         assertLt(30s, now_us() - start, "a 100 MB result is received in less than 30 seconds");
+    }
+
+    #! the processor time of this process while large documents are sent
+    inputTimeTest() {
+        needProc();
+        # large documents that do not compress are sent with little work in this process
+        foreach int mb in ((25, 50, 100)) {
+            binary doc = largeDocument(mb * 1024 * 1024);
+            float cpu = processorSeconds();
+            date start = now_us();
+            assertEq(1, PdfLimits::run("document-info", {"data": doc}).page_count);
+            date took = now_us() - start;
+            cpu = processorSeconds() - cpu;
+            assertLt(10s, took, sprintf("%d MB in less than 10 seconds", mb));
+            assertLt(5.0, cpu, sprintf("%d MB with less than 5 seconds of processor time in this process", mb));
+        }
+    }
+
+    #! the names in the data of a request are counted as its input, at every depth
+    inputNamesTest() {
+        string name = strmul("n", PdfLimits::MaxInput / 2);
+        foreach hash<auto> form_data in ((
+            {name + "a": "", name + "b": ""},
+            {name: {name + "a": ""}},
+            {"list": ({name: ""}, {name + "a": ""})},
+        )) {
+            date start = now_us();
+            checkLimitDesc("^the input of the PDF operation exceeds", PdfLimits::ReasonTooLarge, \PdfLimits::run(),
+                "fill-form", {"data": pdf_data, "form_data": form_data});
+            assertLt(10s, now_us() - start, "refused before the operation waits for a place");
+        }
     }
 
     #! childMain() refuses to run in a process that the module did not start as its child, and changes nothing
@@ -581,6 +621,7 @@ string sub spawn() {
 
     #! a slow input is read by its caller's thread and holds no place: other keys run at once
     slowInputTest() {
+        needPdfium();
         # two operations whose input comes slowly (code that makes the request, and a location that does not answer)
         Queue entered();
         Queue go();
@@ -822,33 +863,15 @@ string sub spawn() {
     #! two operations with keys of their own hold both places and are stopped while their children run; then all
     #! places are free, a normal action works, and so do the keys
     stoppedPlacesTest(hash<auto> v) {
+        needProc();
         string how = v.how;
         list<string> op_keys = (how + "-1", how + "-2");
-        Queue results();
-        list<int> tids = ();
-        list<int> kids = ();
-        foreach string key in (op_keys) {
-            int started = PdfLimits::getStartedCount();
-            push tids, background sub () {
-                try {
-                    v.wrap(auto sub () { return PdfLimits::run("process-id", {}, key); });
-                    results.push("done");
-                } catch (hash<ExceptionInfo> ex) {
-                    results.push(ex.err);
-                }
-            }();
-            assertTrue(PdfLimits::waitStartedCount(started + 1, MaxShortTime), how + ": the child was started");
-            # each child is stopped as soon as it was started (a Qore process that has yet to start up), so that the
-            # threads are stopped while their operations hold the places
-            list<int> new_kids = select children(getpid()), !inlist($1, kids);
-            assertEq(1, new_kids.size(), how + ": one more child runs");
-            kill(new_kids[0], SIGSTOP);
-            kids += new_kids;
-        }
+        # the threads are stopped while their operations hold the places
+        list<hash<auto>> ops = map startHeld(how, $1, v.wrap), op_keys;
         assertTrue(PdfLimits::waitForOperations(2, 0), how + ": both places are held");
-        v.stop(tids);
-        map kill($1, SIGCONT), kids;
-        assertEq((v.err, v.err), (results.get(MaxShortTime), results.get(MaxShortTime)), how + ": both operations end");
+        v.stop((map $1.tid, ops));
+        map kill($1.kid, SIGCONT), ops;
+        assertEq((v.err, v.err), (map $1.result.get(MaxShortTime), ops), how + ": both operations end");
         v.clear();
         assertFalse(PdfLimits::waitForOperations(1, 0), how + ": no operation holds a place");
         assertEq((), children(getpid()), how + ": no child is left");
@@ -945,37 +968,54 @@ string sub spawn() {
     #! holds all places with operations of keys of their own whose children are stopped
     /** @return what releasePlaces() needs
     */
-    private hash<auto> holdPlaces(string prefix) {
-        Queue results();
-        list<int> kids = ();
-        for (int i = 1; i <= PdfLimits::Places; ++i) {
-            int started = PdfLimits::getStartedCount();
-            string key = sprintf("%s-%d", prefix, i);
-            background sub () {
-                try {
-                    PdfLimits::run("process-id", {}, key);
-                    results.push("done");
-                } catch (hash<ExceptionInfo> ex) {
-                    results.push(ex.err);
-                }
-            }();
-            assertTrue(PdfLimits::waitStartedCount(started + 1, MaxShortTime), prefix + ": a child holds a place");
-            # stopped before it starts up (see stoppedPlacesTest())
-            list<int> new_kids = select children(getpid()), !inlist($1, kids);
-            assertEq(1, new_kids.size(), prefix + ": one more child runs");
-            kill(new_kids[0], SIGSTOP);
-            kids += new_kids;
-        }
+    private list<hash<auto>> holdPlaces(string prefix) {
+        list<hash<auto>> rv = map startHeld(prefix, sprintf("%s-%d", prefix, $1)), xrange(1, PdfLimits::Places + 1);
         assertTrue(PdfLimits::waitForOperations(PdfLimits::Places, 0), prefix + ": all places are held");
-        return {"prefix": prefix, "kids": kids, "results": results};
+        return rv;
     }
 
     #! lets the operations of holdPlaces() end
-    private releasePlaces(hash<auto> held) {
-        map kill($1, SIGCONT), held.kids;
-        for (int i = 0; i < held.kids.size(); ++i) {
-            assertEq("done", held.results.get(MaxShortTime), held.prefix + ": an operation that held a place ends");
+    private releasePlaces(list<hash<auto>> held) {
+        map kill($1.kid, SIGCONT), held;
+        map assertEq("done", $1.result.get(MaxShortTime), $1.what + ": an operation that held a place ends"), held;
+    }
+
+    #! starts an operation in a thread and stops its child, so that the operation holds its place
+    /** The child is stopped as soon as it was started (a Qore process that has yet to start up).  On a busy host, a
+        child can end before it is stopped: its operation has then ended as well, and another one is started.
+
+        @param what the name for the assertions
+        @param key the key of the operation
+        @param wrap calls the code of the thread; see stopVariant()
+
+        @return a hash with \c what, \c tid (the thread), \c kid (the process ID of the stopped child) and \c result (a
+        Queue that gets "done" or the error of the operation)
+    */
+    private hash<auto> startHeld(string what, string key, *code wrap) {
+        code run = auto sub () { return PdfLimits::run("process-id", {}, key); };
+        for (int i = 0; i < MaxStarts; ++i) {
+            int started = PdfLimits::getStartedCount();
+            list<int> kids = children(getpid());
+            Queue result();
+            int tid = background sub () {
+                try {
+                    wrap ? wrap(run) : run();
+                    result.push("done");
+                } catch (hash<ExceptionInfo> ex) {
+                    result.push(ex.err);
+                }
+            }();
+            assertTrue(PdfLimits::waitStartedCount(started + 1, MaxShortTime), what + ": the child was started");
+            *int kid = (select children(getpid()), !inlist($1, kids))[0];
+            if (kid) {
+                kill(kid, SIGSTOP);
+                if (!processEnding(kid)) {
+                    return {"what": what, "tid": tid, "kid": kid, "result": result};
+                }
+            }
+            assertEq("done", result.get(MaxShortTime), what + ": the operation of a child that was not stopped ends");
         }
+        throw "TEST-ERROR", sprintf("%s: no child of %d could be stopped before it ended", what, MaxStarts);
     }
 
     #! after a stopped operation: no place is held, no child is left, and an operation with the key works at once
@@ -989,7 +1029,8 @@ string sub spawn() {
 
     #! a wall time limit that runs out while the operation waits for a place: it has taken nothing, so nothing is kept
     placeWaitLimitTest() {
-        hash<auto> held = holdPlaces("place-wait");
+        needProc();
+        list<hash<auto>> held = holdPlaces("place-wait");
         int started = PdfLimits::getStartedCount();
         string err = limitedCall(sub () { PdfLimits::run("process-id", {}, "place-wait-limited"); }, LimitMs);
         int started_after = PdfLimits::getStartedCount();
@@ -1002,6 +1043,7 @@ string sub spawn() {
     #! a wall time limit that runs out after an operation, in a governed call inside callWithKey(): the key stays
     #! until callWithKey() returns, and is given back then
     keyOutsideLimitTest() {
+        needProc();
         string err;
         *string key_inside;
         PdfLimits::callWithKey("key-outside", sub () {
@@ -1020,6 +1062,7 @@ string sub spawn() {
 
     #! a wall time limit that runs out inside callWithKey() after operations with its key ended: the key is given back
     keyInsideLimitTest() {
+        needProc();
         list<int> pids = ();
         string err = limitedCall(sub () {
             PdfLimits::callWithKey("key-inside", sub () {
@@ -1041,6 +1084,8 @@ string sub spawn() {
         charged to its sandbox; the input is small.  Each limit of @ref MemoryLimits is exceeded at another place.
     */
     sandboxMemoryLimitTest() {
+        needPdfium();
+        needProc();
         foreach hash<auto> i in (MemoryLimits.pairIterator()) {
             int started = PdfLimits::getStartedCount();
             string err = limitedCall(sub () {
@@ -1101,6 +1146,8 @@ string sub spawn() {
         row red, not green.
     */
     cpuLimitTest() {
+        needPdfium();
+        needProc();
         hash<auto> request = {"data": pdf_data, "page_index": 0, "dpi": PdfLimits::MaxDpi};
         hash<auto> page = PdfLimits::run("render-page", request, "cpu-warm-up");
         # a letter page at 600 dpi
@@ -1134,6 +1181,7 @@ string sub spawn() {
 
     #! empty data are not given when the request has a location; without one, the request is refused as before
     emptyDataTest() {
+        needPdfium();
         string file = tmp + "/empty-data.pdf";
         writeData(file, pdf_data);
         on_exit unlink(file);
@@ -1197,6 +1245,7 @@ string sub spawn() {
 
     #! documents given as data and as a location, special files, and the certificate and key files of a signature
     inputFilesTest() {
+        needPdfium();
         # the actions that render and read documents take data before a location, as before
         string missing = "file://" + tmp + "/missing-" + get_random_string() + ".pdf";
         assertRegex("second page", (new PdfExtractTextDataProvider()).doRequest({"data": pdf_data,
@@ -1276,6 +1325,7 @@ string sub spawn() {
         is not a cancellation point yet.
     */
     childEndTest() {
+        needProc();
         binary slow = PdfLimitsTestDocs::pathDocument(8 * 1024 * 1024, 512);
 
         # the end of the calling process ends the child
@@ -1304,8 +1354,10 @@ string sub spawn() {
         parent.terminate();
         parent.wait();
         assertTrue(processEnding(kids[0]), "the child ends with the calling process");
+    }
 
-        # the result is kept up to its limit, and nothing of a larger one
+    #! the result is kept up to its limit, and nothing of a larger one
+    outputTest() {
         PdfLimitsOutputStream out(10);
         out.write(<0102030405>);
         out.write(<0607080910>);
@@ -1458,6 +1510,7 @@ string sub spawn() {
 
     #! the child gives the results that the operation gives in this process
     parityTest() {
+        needPdfium();
         list<hash<auto>> expected = ();
         for (int i = 0; i < (new PdfDocument(pdf_data)).pageCount(); ++i) {
             push expected, {"page": i + 1, "text": PdfRenderer::extractTextFromData(pdf_data, i)};
@@ -1531,6 +1584,7 @@ string sub spawn() {
 
     #! the page and text limits of the text of a document
     textLimitsTest() {
+        needPdfium();
         PdfWriter writer();
         for (int i = 0; i <= PdfLimits::MaxPages; ++i) {
             writer.addBlankPage();
@@ -1556,6 +1610,28 @@ string sub spawn() {
         assertLt(PdfLimits::MaxText, foldl $1 + $2, (map $1.text.size(), text));
     }
 
+    #! the text of all pages of a document that is opened once
+    pagesTextTest() {
+        needPdfium();
+        list<string> text = PdfRenderer::extractTextOfPagesFromData(pdf_data);
+        assertEq((map PdfRenderer::extractTextFromData(pdf_data, $1), xrange(2)), text, "as the text of each page");
+        assertEq(text, PdfRenderer::extractTextOfPagesFromData(pdf_data, 2, text[0].size() + text[1].size()),
+            "at the limits");
+        assertEq(text, PdfRenderer::extractTextOfPagesFromData(pdf_data, 0, 0), "0: no limit");
+        checkLimitDesc("more pages than the limit", PdfLimits::ReasonTooLarge,
+            \PdfRenderer::extractTextOfPagesFromData(), pdf_data, 1);
+        checkLimitDesc("text of the document exceeds", PdfLimits::ReasonTooLarge,
+            \PdfRenderer::extractTextOfPagesFromData(), pdf_data, 2, text[0].size() + text[1].size() - 1);
+        assertThrows("PDF-ERROR", \PdfRenderer::extractTextOfPagesFromData(), binary("not a PDF"));
+        assertThrows("PDF-ERROR", "data is required", \PdfRenderer::extractTextOfPagesFromData(), binary());
+        # an empty page has an empty text
+        PdfWriter writer();
+        writer.addBlankPage();
+        writer.addTextPage("after an empty page");
+        text = PdfRenderer::extractTextOfPagesFromData(writer.saveToMemory());
+        assertEq(("", "after an empty page"), (text[0], trim(text[1])));
+    }
+
     #! the resolution and bitmap limits of a rendered page
     renderLimitsTest() {
         if (!PdfRenderer::isAvailable()) {
@@ -1564,6 +1640,13 @@ string sub spawn() {
         AbstractDataProvider dp = new PdfRenderPageDataProvider();
         checkLimit(PdfLimits::ReasonTooLarge, \dp.doRequest(), {"data": pdf_data, "page_index": 0,
             "dpi": PdfLimits::MaxDpi + 1});
+        # the child checks the resolution itself, as run() is given the request without the action
+        checkLimitDesc("dpi [0-9]+ exceeds the limit", PdfLimits::ReasonTooLarge, \PdfLimits::run(), "render-page",
+            {"data": pdf_data, "page_index": 0, "dpi": PdfLimits::MaxDpi + 1});
+        assertThrows("PDF-ERROR", "dpi must be positive", \PdfLimits::run(), ("render-page",
+            {"data": pdf_data, "page_index": 0, "dpi": -1}));
+        assertEq(1275, PdfLimits::run("render-page", {"data": pdf_data, "page_index": 0}).width,
+            "150 dpi if not given");
         # the highest resolution of a letter page is less than the bitmap limit
         hash<auto> rv = dp.doRequest({"data": pdf_data, "page_index": 0, "dpi": PdfLimits::MaxDpi});
         assertEq(5100, rv.width);
@@ -1578,10 +1661,16 @@ string sub spawn() {
         checkLimit(PdfLimits::ReasonTooLarge, \PdfRenderer::renderPageFromData(), pdf_data, 0, 72, 612 * 792 - 1);
         assertEq(612, PdfRenderer::renderPageFromData(pdf_data, 0, 72, 612 * 792).width);
         assertEq(612, PdfRenderer::renderPageFromData(pdf_data, 0, 72, 0).width, "0: no limit");
+        # the limit is compared with the size of the bitmap, which has whole pixels
+        binary sized = PdfLimitsTestDocs::sizedDocument("612.5 792.5");
+        rv = PdfRenderer::renderPageFromData(sized, 0, 72, 612 * 792);
+        assertEq((612, 792), (rv.width, rv.height));
+        checkLimit(PdfLimits::ReasonTooLarge, \PdfRenderer::renderPageFromData(), sized, 0, 72, 612 * 792 - 1);
     }
 
     #! a document that needs more memory than the limit is refused, before the time limit
     memoryLimitTest() {
+        needPdfium();
         if (PlatformOS != "Linux") {
             testSkip("RLIMIT_DATA is enforced on Linux");
         }
@@ -1595,6 +1684,7 @@ string sub spawn() {
 
     #! the key of an outer call holds; another one is refused
     keyTest() {
+        needPdfium();
         assertNothing(PdfLimits::getKey());
         assertEq("a", PdfLimits::callWithKey("a", \PdfLimits::getKey()));
         assertThrows("PERMISSION-DENIED", "another key", \PdfLimits::callWithKey(), ("a", auto sub () {
@@ -1656,6 +1746,7 @@ string sub spawn() {
 
     #! the operations of the child and their errors
     operationTest() {
+        needPdfium();
         assertThrows("PDF-ERROR", "unknown PDF operation", \PdfLimits::run(), ("no-such-operation", {}));
         # a request given to run() as plain hashes gets the types of the operation's request
         hash<auto> req = {};

@@ -59,7 +59,15 @@ class PdfLimitsTimeTest inherits QUnit::Test {
         set_return_value(main());
     }
 
+    #! skips a case that needs PDFium
+    private needPdfium() {
+        if (!PdfRenderer::isAvailable()) {
+            testSkip("PDFium is not available");
+        }
+    }
+
     timeTest() {
+        needPdfium();
         Queue results();
         code slow_op = sub (string key) {
             date start = now_us();
@@ -142,6 +150,10 @@ class PdfLimitsTimeTest inherits QUnit::Test {
     /** Process::wait() of the process module ends at once when its thread is cancelled, since version 2.5.
     */
     stoppedChildTest() {
+        needPdfium();
+        if (PlatformOS != "Linux") {
+            testSkip("the processes and descriptors are read from /proc");
+        }
         int fds = descriptorCount();
         binary large = PdfLimitsTestDocs::largeDocument(100 * 1024 * 1024);
         int started = PdfLimits::getStartedCount();
