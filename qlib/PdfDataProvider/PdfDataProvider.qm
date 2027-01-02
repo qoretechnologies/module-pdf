@@ -392,6 +392,15 @@ module PdfDataProvider {
 
 /** @page pdfdataproviderreleasenotes PdfDataProvider Release Notes
 
+    @section pdfdataproviderv12 PdfDataProvider Module Version 1.2
+    - the actions do their PDF work in a child process with limits on memory and time; the module requires the
+      \c process module.  An operation that exceeds a limit is refused with \c PDF-LIMIT-ERROR; see
+      @ref PdfDataProvider::PdfLimits "PdfLimits"
+    - @ref PdfDataProvider::PdfLimits::extractText() "PdfLimits::extractText()" returns the text of every page of a
+      document, with the same limits
+    - the operation of a cancelled thread ends at once with version 2.5 or later of the \c process module
+    - an \c output_path or \c input_path of \c "0" is used as a path by every action
+
     @section pdfdataproviderv11 PdfDataProvider Module Version 1.1
     - drawing and field creation actions (\c add-watermark, \c add-text, \c add-image, \c add-signature-field,
       \c create-signature-field, and \c create-form-field) now validate request-level inputs (missing/unreadable/damaged

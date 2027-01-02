@@ -46,10 +46,8 @@ public namespace PdfDataProvider {
       to @ref MaxSeconds; once the operation has a place, it ends after at most @ref MaxSeconds (making the child's
       input, starting it, sending the input and receiving the result included): the child is then killed; the
       operation of a cancelled thread (\c cancel_thread()) ends at once with version 2.5 or later of the \c process
-      module, and at this deadline with an older one, and gives back its place, its key and the count of its input
-      (also a cancelled thread inside callWithKey() gives back its key), except after a time limit of the sandbox
-      that governs the calling code has run out, or while its memory limit is exceeded: Qore then raises the limit's
-      exception again in the cleanup, and the place, the key and the count can stay taken until the process ends
+      module, and at this deadline with an older one; after an operation ends, also after an error or its time
+      limit, it gives back its place, its key and the count of its input
     - at most @ref Places operations run at a time in a process; an operation waits at most @ref MaxWait for a place,
       and operations with the same key (for example one for each tenant) take at most one place together; a key
       limits only the places of its operations, not the input that they read
@@ -873,15 +871,9 @@ public class PdfLimits {
 }
 
 #! Runs a cleanup of the module when it is destroyed, also on a thread that is cancelled or interrupted
-/** The cleanups that give back a place, a key or an input count take a lock.  In an \c on_exit block, a lock on a
-    thread with a pending cancellation raises \c THREAD-CANCELLED, and the rest of the cleanup is not done.  The
-    destructor of a class of a module that trusted code loaded runs with thread cancellation and program interrupts
-    deferred until it returns (qore#5634), so a cleanup done here completes after a cancellation or an interrupt.
-
-    It does not complete when a sandbox limit (wall time, processor time, memory) of the calling thread has run out:
-    %Qore checks the limits before that deferral, so the lock raises the limit's exception, and the place, the key or
-    the count is kept until the process ends.  A cleanup that completes then needs a %Qore that lets trusted cleanup
-    finish after a limit has run out.  Not public: no code outside the module makes one.
+/** The cleanups that give back a place, a key or an input count take a lock.  The destructor of a class of a module
+    that trusted code loaded runs also on a thread that is cancelled or interrupted.  Not public: no code outside the
+    module makes one.
 */
 class PdfLimitsCleanup {
     private:internal {

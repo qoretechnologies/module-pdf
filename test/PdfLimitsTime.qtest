@@ -31,6 +31,8 @@
 
 %requires QUnit
 %requires pdf
+# a cancelled thread ends Process::wait() at once since version 2.5: an older module is an error here, not a skip
+%requires process >= 2.5
 %requires PdfDataProvider
 %requires PdfLimitsTestDocs
 %requires Util

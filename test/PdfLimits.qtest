@@ -140,12 +140,10 @@ string sub spawn() {
             sub () { stoppedCountTest(stopVariant("interrupted")); });
         addTestCase("form fields with the names of request fields", \formFieldNameTest());
         addTestCase("inputs in order and special files and signature files", \inputFilesTest());
-        # sandbox limits that pass also with a Qore that refuses a trusted cleanup after a sandbox limit has run out
+        # limits of the sandbox of the calling code
         addTestCase("a wall time limit that runs out while the operation waits for a place", \placeWaitLimitTest());
         addTestCase("a wall time limit inside a call of callWithKey() around it", \keyOutsideLimitTest());
         addTestCase("a memory limit that is exceeded after the child started", \sandboxMemoryLimitTest());
-        # last: with a Qore that refuses a trusted cleanup after a sandbox limit has run out, these lose places, and
-        # the cases after them would find none
         addTestCase("an operation out of its wall time limit gives back its places and keys",
             sub () { stoppedPlacesTest(stopVariant("limited")); });
         addTestCase("a thread in callWithKey() out of its wall time limit gives back its key",
