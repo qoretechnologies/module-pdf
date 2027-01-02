@@ -21,7 +21,7 @@ Build-Depends: debhelper-compat (= 13),
                libqore-dev (>= 3.0.0~),
                qore (>= 3.0.0~),
                qore-misc-tools (>= 3.0.0~) <!nocheck>,
-               qore-process-module <!nocheck>,
+               qore-process-module (>= 2.5),
                python3
 Build-Depends-Indep: doxygen <!nodoc>
 Standards-Version: 4.7.4

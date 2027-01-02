@@ -41,13 +41,13 @@ BuildRequires: pkgconfig(zlib)
 BuildRequires: pkgconfig(lcms2)
 BuildRequires: qore-devel >= 3.0.0~
 BuildRequires: qore-rpm-macros >= 3.0.0~
+# PdfDataProvider requires it, also when it is compiled
+BuildRequires: qore-process-module >= 2.5
 %if %{with tests}
 BuildRequires: python3
 BuildRequires: qpdf
 BuildRequires: openssl
 BuildRequires: qore-misc-tools >= 3.0.0~
-# the child processes of the PDF operations (PdfLimits); also for the tests
-BuildRequires: qore-process-module
 %if 0%{?suse_version}
 BuildRequires: dejavu-fonts
 %else

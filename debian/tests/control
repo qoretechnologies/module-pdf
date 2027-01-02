@@ -1,5 +1,5 @@
 Tests: runtime
-Depends: qore-pdf-module, fonts-dejavu-core, qpdf, qore-process-module
+Depends: qore-pdf-module, fonts-dejavu-core, qpdf, qore-process-module (>= 2.5)
 # QUnit reports progress to stderr even on success.
 Restrictions: allow-stderr
 
