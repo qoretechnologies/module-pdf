@@ -73,34 +73,45 @@ public class PdfSplitDocumentDataProvider inherits AbstractDataProvider {
             request.input_path, request.location, exists request.data, request.output_dir);
 
         *string prefix = request.prefix;
-        list<string> outputs;
-        PdfDocument doc;
-        if (request.input_path) {
-            # Load document first to capture warnings
-            doc = new PdfDocument(request.input_path);
-            outputs = PdfDocument::split(request.input_path, request.output_dir, prefix ? prefix : "page_");
-        } else {
-            # data and location inputs are split in memory: no temporary file is written (issue #10)
-            binary pdf_data;
-            if (request.location) {
-                pdf_data = FileLocationHandler::getBinaryFileFromLocation(request.location);
-            } else if (request.data) {
-                pdf_data = request.data;
-            } else {
+        if (!prefix) {
+            prefix = "page_";
+        }
+
+        # the document is split in a child process with limits (see PdfLimits); no temporary file is written
+        # (issue #10); the pages are written here, where the file-system policy decides for each file written (the
+        # prefix can name another directory)
+        hash<auto> rv = PdfActionBase::runLimited("split", request, hash<auto> sub () {
+            hash<auto> child_request = PdfActionBase::childRequest(request) - "password";
+            if (!exists child_request.data) {
                 throw "PDF-ERROR", "one of 'input_path', 'data', or 'location' must be provided";
             }
-            doc = new PdfDocument(pdf_data);
-            outputs = doc.splitTo(request.output_dir, prefix ? prefix : "page_");
+            return child_request;
+        });
+
+        list<string> outputs = ();
+        foreach binary page in (rv.pages) {
+            string path = sprintf("%s/%s%d.pdf", request.output_dir, prefix, $# + 1);
+            PdfActionBase::writeBinaryFile(path, page);
+            push outputs, path;
         }
 
         hash<PdfSplitDocumentResponse> response();
         response.outputs = outputs;
         response.count = outputs.size();
-        response.warnings = doc.getWarnings();
+        response.warnings = rv.warnings;
 
-        @debug("split complete: pages=%d", response.count);
+        @debug("document split: count=%d", response.count);
 
         return response;
+    }
+
+    #! Splits a document given as data into one document for each page; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfDocument doc(request.data);
+        return {
+            "pages": doc.splitToData(),
+            "warnings": doc.getWarnings(),
+        };
     }
 }
 }

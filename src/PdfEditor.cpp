@@ -25,6 +25,7 @@
 
 #include "PdfEditor.h"
 #include "pdf-module.h"
+#include "PdfException.h"
 
 #include <cmath>
 #include <functional>
@@ -34,6 +35,11 @@
 
 static void pdf_error(ExceptionSink* xsink, const char* msg) {
     xsink->raiseException("PDF-ERROR", "%s", msg);
+}
+
+static void pdf_error(ExceptionSink* xsink, const std::exception& e) {
+    const PoDoFo::PdfError* pe = dynamic_cast<const PoDoFo::PdfError*>(&e);
+    pdf_raise(xsink, e, pe && pe->GetCode() == PoDoFo::PdfErrorCode::OutOfMemory);
 }
 
 static void pdf_error(ExceptionSink* xsink, const std::string& msg) {
@@ -112,7 +118,7 @@ QorePdfEditor::QorePdfEditor(const std::string& path, const std::string& passwor
             doc->Load(path, password);
         }
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -140,7 +146,7 @@ QorePdfEditor::QorePdfEditor(const BinaryNode* data, const std::string& password
             doc->LoadFromBuffer(buffer, password);
         }
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -171,7 +177,7 @@ QoreHashNode* QorePdfEditor::getPageDimensions(int pageIndex, ExceptionSink* xsi
         result->setKeyValue("height", rect.Height, xsink);
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -288,6 +294,26 @@ PoDoFo::PdfFont& QorePdfEditor::getFont(const QoreHashNode* fontSpec, ExceptionS
         std::string fontPath(str->c_str(), str->size());
         try {
             return doc->GetFonts().GetOrCreateFont(fontPath, params);
+        } catch (const std::exception& e) {
+            pdf_error(xsink, std::string("failed to load font: ") + e.what());
+            return doc->GetFonts().GetStandard14Font(fontType, params);
+        }
+    }
+
+    // a custom font given as data (module-pdf: read by the calling process for a child process with limits)
+    val = fontSpec->getKeyValue("font_data");
+    if (val.getType() == NT_BINARY) {
+        const BinaryNode* b = val.get<const BinaryNode>();
+        try {
+            // the metrics are checked here: PdfFontManager::GetOrCreateFontFromBuffer() uses them without a check
+            // (unlike GetOrCreateFont() with a path), and data that is not a font gives none
+            PoDoFo::PdfFontMetricsConstPtr metrics = PoDoFo::PdfFontMetrics::CreateFromBuffer(
+                PoDoFo::bufferview(static_cast<const char*>(b->getPtr()), b->size()));
+            if (!metrics) {
+                pdf_error(xsink, "failed to load font: invalid or unsupported font data");
+                return doc->GetFonts().GetStandard14Font(fontType, params);
+            }
+            return doc->GetFonts().GetOrCreateFont(std::move(metrics), params);
         } catch (const std::exception& e) {
             pdf_error(xsink, std::string("failed to load font: ") + e.what());
             return doc->GetFonts().GetStandard14Font(fontType, params);
@@ -441,7 +467,7 @@ void QorePdfEditor::drawImageInternal(int pageIndex, PoDoFo::PdfImage& image,
 
         painter.FinishDrawing();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -470,7 +496,7 @@ void QorePdfEditor::drawImage(int pageIndex, const std::string& imagePath,
         image->Load(imagePath);
         drawImageInternal(pageIndex, *image, x, y, width, height, rotation, opacity, xsink);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -496,7 +522,7 @@ void QorePdfEditor::drawImageFromData(int pageIndex, const BinaryNode* imageData
         image->LoadFromBuffer(buffer);
         drawImageInternal(pageIndex, *image, x, y, width, height, rotation, opacity, xsink);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -752,7 +778,7 @@ void QorePdfEditor::drawText(int pageIndex, const std::string& text,
 
         painter.FinishDrawing();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -777,7 +803,7 @@ void QorePdfEditor::save(const std::string& path, ExceptionSink* xsink) {
     try {
         doc->Save(path);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -796,7 +822,7 @@ BinaryNode* QorePdfEditor::saveToMemory(ExceptionSink* xsink) {
         result->append(buffer.data(), buffer.size());
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -843,7 +869,7 @@ QoreHashNode* QorePdfEditor::getImageDimensions(const std::string& path, Excepti
         result->setKeyValue("height", static_cast<int64>(image->GetHeight()), xsink);
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -869,7 +895,7 @@ QoreHashNode* QorePdfEditor::getImageDimensionsFromData(const BinaryNode* data,
         result->setKeyValue("height", static_cast<int64>(image->GetHeight()), xsink);
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -1137,7 +1163,7 @@ QoreListNode* QorePdfEditor::getFormFields(ExceptionSink* xsink) {
 
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -1200,7 +1226,7 @@ QoreValue QorePdfEditor::getFormFieldValue(const std::string& fieldName, Excepti
         pdf_error(xsink, "form field not found: " + fieldName);
         return QoreValue();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return QoreValue();
     }
 }
@@ -1267,7 +1293,7 @@ void QorePdfEditor::setFormFieldValue(const std::string& fieldName, QoreValue va
 
         pdf_error(xsink, "form field not found: " + fieldName);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -1440,7 +1466,7 @@ void QorePdfEditor::createFormField(const std::string& fieldName, const std::str
             pdf_error(xsink, "unknown field type: " + fieldType);
         }
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -1517,7 +1543,7 @@ void QorePdfEditor::flattenFormFields(ExceptionSink* xsink) {
             acroForm.RemoveFieldAt(acroForm.GetFieldCount() - 1);
         }
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -1601,7 +1627,7 @@ void QorePdfEditor::setEncryption(const std::string& userPassword, const std::st
         }
         doc->SetEncrypted(userPassword, ownerPassword, permFlags, algo, keyLen);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -1616,7 +1642,7 @@ void QorePdfEditor::removeEncryption(ExceptionSink* xsink) {
         // The document must have been loaded with the correct password
         doc->SetEncrypt(nullptr);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -1748,7 +1774,7 @@ QoreHashNode* QorePdfEditor::getEncryptionInfoIntern(const std::function<void(Po
 
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -1844,7 +1870,7 @@ void QorePdfEditor::signDocument(const std::string& fieldName, const BinaryNode*
 
         pdf_error(xsink, "digital signing requires OpenSSL integration - not fully implemented");
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -1915,7 +1941,7 @@ QoreListNode* QorePdfEditor::getSignatures(ExceptionSink* xsink) {
 
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }

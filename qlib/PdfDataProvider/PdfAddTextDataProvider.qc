@@ -69,6 +69,42 @@ public class PdfAddTextDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("add-text", request, hash<auto> sub () {
+            hash<auto> child_request = PdfActionBase::childRequest(request);
+            if (child_request.text.style.font) {
+                child_request.text.style.font = PdfActionBase::fontForChild(child_request.text.style.font);
+            }
+            if (child_request.placements) {
+                child_request.placements = map $1.style.font
+                    ? $1 + {"style": $1.style + {"font": PdfActionBase::fontForChild($1.style.font)}}
+                    : $1, child_request.placements;
+            }
+            return child_request;
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeEditorOutputResponse(data, request);
+        }
+        return cast<hash<PdfAddTextResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfAddTextDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
+
         @debug("adding text: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
@@ -139,7 +175,8 @@ public class PdfAddTextDataProvider inherits AbstractDataProvider {
 
         # Set font options if provided
         if (request.font_options) {
-            editor.setFontOptions(request.font_options);
+            # the request can be given to PdfLimits::run() as plain hashes
+            editor.setFontOptions(cast<hash<PdfFontOptions>>(request.font_options));
         }
 
         # Track modifications
@@ -172,7 +209,7 @@ public class PdfAddTextDataProvider inherits AbstractDataProvider {
         hash<PdfAddTextResponse> response();
         response.success = text_blocks_added > 0;
         if (text_blocks_added > 0) {
-            response += PdfActionBase::saveEditorOutput(editor, request);
+            response.data = editor.saveToMemory();
         }
         response.page_count = page_count;
         response.pages_modified = modified_pages.size();

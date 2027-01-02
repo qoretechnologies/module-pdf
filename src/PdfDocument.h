@@ -68,6 +68,12 @@ public:
     //! Helper to convert QPDF warnings to a Qore list
     static QoreListNode* collectWarnings(QPDF& qpdf);
 
+    //! Merges documents given as data; no file is read, as the limited child process reads none
+    static QorePdfDocument* mergeData(const QoreListNode* inputs, const std::string& password,
+            ExceptionSink* xsink);
+    //! Returns each page of the document as a single-page PDF in memory; no file is written
+    QoreListNode* splitToData(ExceptionSink* xsink);
+
     //! Writes each page of the given document to its own file in the given directory
     static QoreListNode* splitPages(QPDF& in_qpdf, const std::string& output_dir, const std::string& prefix,
             QoreSandboxManagerHelper& smh, ExceptionSink* xsink);

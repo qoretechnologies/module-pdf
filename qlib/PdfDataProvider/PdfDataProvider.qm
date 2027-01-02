@@ -29,16 +29,21 @@
 %requires Util
 %requires Mime
 %requires pdf
+# the child processes of the PDF operations (PdfLimits)
+%requires process
 
 %modern
 
 module PdfDataProvider {
-    version = "1.1";
+    version = "1.2";
     desc = "user module providing a data provider API for PDF documents";
     author = "Qore Technologies, s.r.o.";
     url = "https://github.com/qoretechnologies/module-pdf";
     license = "MIT";
     init = sub () {
+        # the capability that starts the child processes of the PDF operations (see PdfLimits)
+        PdfLimits::setup();
+
         # Register the data provider factory
         DataProvider::registerFactory(new PdfDataProviderFactory());
 

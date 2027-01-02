@@ -88,6 +88,23 @@ public class PdfGetFormDataDataProvider inherits AbstractDataProvider {
             request.input_path, request.location, exists request.data,
             request.fields ?? "all");
 
+        # the document is decoded in a child process with limits (see PdfLimits)
+        hash<auto> data = PdfActionBase::runLimited("get-form-data", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
+
+        hash<PdfGetFormDataResponse> response();
+        response.success = True;
+        response.data = data;
+        response.field_count = data.size();
+
+        @debug("form data retrieved: field_count=%d", response.field_count);
+
+        return response;
+    }
+
+    #! Returns the form data of a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
         PdfEditor editor = PdfActionBase::loadEditor(request);
         list<hash<auto>> all_fields = editor.getFormFields();
 
@@ -98,20 +115,10 @@ public class PdfGetFormDataDataProvider inherits AbstractDataProvider {
             if (request.fields && !inlist(field.name, request.fields)) {
                 continue;
             }
-
             # Get the value for this field
-            auto value = editor.getFormFieldValue(field.name);
-            data{field.name} = value;
+            data{field.name} = editor.getFormFieldValue(field.name);
         }
-
-        hash<PdfGetFormDataResponse> response();
-        response.success = True;
-        response.data = data;
-        response.field_count = data.size();
-
-        @debug("form data retrieved: field_count=%d", response.field_count);
-
-        return response;
+        return data;
     }
 }
 }

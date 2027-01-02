@@ -80,20 +80,24 @@ public class PdfRenderPageDataProvider inherits AbstractDataProvider {
         if (dpi <= 0) {
             throw "PDF-ERROR", "dpi must be positive";
         }
+        if (dpi > PdfLimits::MaxDpi) {
+            PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("dpi %d exceeds the limit of %d", dpi,
+                PdfLimits::MaxDpi));
+        }
 
         @debug("rendering page: input_path=%y location=%y has_data=%y page=%d dpi=%d",
             request.input_path, request.location, exists request.data, request.page_index, dpi);
 
-        hash<PdfRenderResult> result;
-        if (request.input_path) {
-            result = PdfRenderer::renderPage(request.input_path, request.page_index, dpi);
-        } else {
-            binary pdf_data = PdfActionBase::getRendererData(request);
-            result = PdfRenderer::renderPageFromData(pdf_data, request.page_index, dpi);
-        }
+        # the document is decoded and rendered in a child process with limits (see PdfLimits)
+        hash<auto> result = PdfActionBase::runLimited("render-page", request, hash<auto> sub () {
+            # data are taken before a location, as before (see PdfActionBase::inputData())
+            hash<auto> child_request = PdfActionBase::childRequest(request, "location", True);
+            child_request.dpi = dpi;
+            return child_request;
+        });
 
         *string output_path = request.output_path;
-        if (output_path) {
+        if (output_path.val()) {
             File file = new File();
             file.open(output_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
             file.write(result.data);
@@ -105,7 +109,7 @@ public class PdfRenderPageDataProvider inherits AbstractDataProvider {
         response.height = result.height;
         response.stride = result.stride;
         response.format = result.format;
-        if (output_path) {
+        if (output_path.val()) {
             response.output_path = output_path;
             response.size = hstat(output_path).size;
         } else {
@@ -113,9 +117,15 @@ public class PdfRenderPageDataProvider inherits AbstractDataProvider {
             response.size = result.data.size();
         }
 
-        @debug("render complete: %dx%d size=%d", response.width, response.height, response.size);
+        @debug("page rendered: %dx%d size=%d", response.width, response.height, response.size);
 
         return response;
+    }
+
+    #! Renders a page of a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        return PdfRenderer::renderPageFromData(PdfActionBase::getRendererData(request), request.page_index,
+            request.dpi, PdfLimits::MaxPixels);
     }
 }
 }

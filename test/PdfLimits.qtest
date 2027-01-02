@@ -1,0 +1,1786 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+/*
+    Qore PdfDataProvider limits test: the PDF operations run in a child process with limits
+    Copyright (C) 2026 Qore Technologies, s.r.o.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+*/
+
+%modern
+
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+%prepend-module-path "${SCRIPT_DIR}"
+
+%requires QUnit
+%requires FsUtil
+%requires pdf
+%requires process
+%requires DataProvider
+%requires PdfDataProvider
+%requires PdfLimitsTestDocs
+
+%exec-class PdfLimitsTest
+
+class PdfLimitsTest inherits QUnit::Test {
+    public {
+        #! a picture of one pixel
+        const Png = <89504E470D0A1A0A0000000D4948445200000001000000010802000000907753DE> +
+            <0000000C49444154789C63F8CFC0000003010100C9FE92EF0000000049454E44AE426082>;
+    }
+
+    private {
+        binary pdf_data;
+        string tmp;
+
+        #! the longest time of an operation that does not wait
+        const MaxShortTime = 20s;
+        #! the wall time limit of the limited calls, in ms: long enough for an operation to take its place and start
+        #! its child
+        const LimitMs = 1000;
+        #! a processor time limit in ms that no operation reaches: only calls with such a limit are measured
+        const CpuNoLimitMs = 600000;
+        #! the least processor time in ms between the start of the child and the limit of cpuLimitTest()
+        const CpuRoomMs = 10;
+        #! the memory limits of sandboxMemoryLimitTest(), in bytes, and where they are exceeded (measured): 64 MiB while
+        #! the result of the rendered page (about 130 MiB) arrives, 256 MiB while it is deserialized (180 to 400 MiB)
+        const MemoryLimits = {
+            "while the result arrives": 64 * 1024 * 1024,
+            "while the result is read": 256 * 1024 * 1024,
+        };
+
+        #! the code of a sandboxed Program: an operation of the module, and a process started by the code itself
+        const Source = "%requires process
+%requires PdfDataProvider
+auto sub run(binary d) {
+    try {
+        return PdfDataProvider::PdfLimits::extractText(d);
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+auto sub info(binary d) {
+    try {
+        return (new PdfDataProvider::PdfDocumentInfoDataProvider()).doRequest({\"data\": d}).page_count;
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+string sub spawn() {
+    try {
+        Process p(\"/bin/true\");
+        p.wait();
+        return \"started\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+";
+    }
+
+    constructor() : QUnit::Test("PdfLimits", "1.0", \ARGV) {
+        PdfWriter writer();
+        writer.addTextPage("first page");
+        writer.addTextPage("second page");
+        pdf_data = writer.saveToMemory();
+        tmp = make_tmp_dir("pdf-limits-");
+        on_exit {
+            FsUtil::remove_tree(tmp);
+        }
+
+        addTestCase("child process limits and descriptors", \childProcessTest());
+        addTestCase("the child ends at the end of its input", \childInputTest());
+        addTestCase("governed and sandboxed callers", \governedTest());
+        addTestCase("results are the same as in the calling process", \parityTest());
+        addTestCase("page and text limits", \textLimitsTest());
+        addTestCase("render limits", \renderLimitsTest());
+        addTestCase("memory limit", \memoryLimitTest());
+        addTestCase("caller keys", \keyTest());
+        addTestCase("operations and results", \operationTest());
+        addTestCase("documents as data", \dataTest());
+        addTestCase("fonts as data", \fontDataTest());
+        addTestCase("the child reads no file or location", \childFilesTest());
+        addTestCase("input limit and large inputs", \inputTest());
+        addTestCase("editing actions with overwrite", \overwriteTest());
+        addTestCase("the child ends with the calling process", \childEndTest());
+        addTestCase("no call makes the calling process a child", \parentStateTest());
+        addTestCase("the public methods that touch files check the caller", \helperAccessTest());
+        addTestCase("a slow input holds no place", \slowInputTest());
+        addTestCase("the input of an operation and no common input limit", \inputMemoryTest());
+        addTestCase("empty data and a location", \emptyDataTest());
+        addTestCase("a missing input file", \missingFileTest());
+        addTestCase("a cancelled operation gives back its places and keys",
+            sub () { stoppedPlacesTest(stopVariant("cancelled")); });
+        addTestCase("a cancelled thread in callWithKey() gives back its key",
+            sub () { stoppedKeyTest(stopVariant("cancelled")); });
+        addTestCase("a cancelled operation gives back its input count",
+            sub () { stoppedCountTest(stopVariant("cancelled")); });
+        addTestCase("an interrupted operation gives back its places and keys",
+            sub () { stoppedPlacesTest(stopVariant("interrupted")); });
+        addTestCase("an interrupted thread in callWithKey() gives back its key",
+            sub () { stoppedKeyTest(stopVariant("interrupted")); });
+        addTestCase("an interrupted operation gives back its input count",
+            sub () { stoppedCountTest(stopVariant("interrupted")); });
+        addTestCase("form fields with the names of request fields", \formFieldNameTest());
+        addTestCase("inputs in order and special files and signature files", \inputFilesTest());
+        # sandbox limits that pass also with a Qore that refuses a trusted cleanup after a sandbox limit has run out
+        addTestCase("a wall time limit that runs out while the operation waits for a place", \placeWaitLimitTest());
+        addTestCase("a wall time limit inside a call of callWithKey() around it", \keyOutsideLimitTest());
+        addTestCase("a memory limit that is exceeded after the child started", \sandboxMemoryLimitTest());
+        # last: with a Qore that refuses a trusted cleanup after a sandbox limit has run out, these lose places, and
+        # the cases after them would find none
+        addTestCase("an operation out of its wall time limit gives back its places and keys",
+            sub () { stoppedPlacesTest(stopVariant("limited")); });
+        addTestCase("a thread in callWithKey() out of its wall time limit gives back its key",
+            sub () { stoppedKeyTest(stopVariant("limited")); });
+        addTestCase("an operation out of its wall time limit gives back its input count",
+            sub () { stoppedCountTest(stopVariant("limited")); });
+        addTestCase("a processor time limit that runs out after the child started", \cpuLimitTest());
+        addTestCase("a wall time limit inside callWithKey() after several operations", \keyInsideLimitTest());
+        set_return_value(main());
+    }
+
+    #! the child gets the limits and no descriptor of this process except its standard streams
+    childProcessTest() {
+        if (PlatformOS != "Linux") {
+            testSkip("the limits and descriptors are read from /proc");
+        }
+        hash<auto> cmd = PdfLimits::getChildCommand();
+        assertTrue(is_executable(cmd.qore), "the child is a Qore program");
+        # the program of the child may not use files, the network or processes
+        assertEq(("-pno-filesystem", "-pno-network", "-pno-external-process", "-pno-process-control", "-l",
+            "PdfDataProvider", "-e", "PdfDataProvider::PdfLimits::childMain();"), cmd.args);
+        assertTrue(cmd.options.kill_on_parent_exit, "the child ends with this process");
+        assertTrue(exists cmd.options.env.PATH, "the child gets a PATH");
+        assertTrue(exists cmd.options.env.QORE_MODULE_DIR, "the child finds the modules");
+        foreach string var in (keys cmd.options.env) {
+            assertTrue(inlist(var, ("PATH", "QORE_MODULE_DIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")),
+                "only the variables that the child needs: " + var);
+        }
+
+        # the limits of a process started with the options of the child
+        Process p("/bin/cat", ("/proc/self/limits",), cmd.options);
+        assertTrue(p.wait(30s));
+        string limits = p.readStdout(65536);
+        assertRegex("\nMax data size +" + PdfLimits::MaxMemory + " +" + PdfLimits::MaxMemory + " +bytes", limits);
+        assertRegex("\nMax cpu time +" + PdfLimits::MaxSeconds + " +" + PdfLimits::MaxSeconds + " +seconds", limits);
+        assertRegex("\nMax core file size +0 +0 +bytes", limits);
+
+        # a descriptor that this process has open is not inherited
+        File f();
+        f.open2(tmp + "/open.txt", O_CREAT | O_WRONLY | O_TRUNC);
+        Process ls("/bin/ls", ("/proc/self/fd",), cmd.options);
+        assertTrue(ls.wait(30s));
+        list<string> fds = sort(select ls.readStdout(65536).split("\n"), $1 != "");
+        # 0-2 and the descriptor of the listed directory itself
+        assertEq(("0", "1", "2", "3"), fds);
+        f.close();
+
+        # the environment that the child sees: only those variables, and none of the secrets of this process
+        string secret_name = sprintf("PDF_LIMITS_TEST_SECRET_%d", getpid());
+        string secret = sprintf("not-for-the-child-%d", getpid());
+        setenv(secret_name, secret);
+        on_exit unsetenv(secret_name);
+        Process env("/bin/cat", ("/proc/self/environ",), PdfLimits::getChildCommand().options);
+        assertTrue(env.wait(30s));
+        string environ = env.readStdout(65536);
+        assertEq(-1, environ.find(secret), "no secret of this process reaches the child");
+        list<string> names = sort(map ($1 =~ x/^([^=]*)=/)[0], environ.split("\0"), $1 != "");
+        assertFalse(inlist(secret_name, names), "the variable of this process is not in the child's environment");
+        foreach string name in (names) {
+            assertTrue(inlist(name, ("PATH", "QORE_MODULE_DIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")),
+                "only the variables that the child needs are in its environment: " + name);
+        }
+        assertTrue(inlist("PATH", names));
+        assertTrue(inlist("QORE_MODULE_DIR", names));
+    }
+
+    #! the child reads its input to the end and ends when it is incomplete, without a result
+    childInputTest() {
+        hash<auto> cmd = PdfLimits::getChildCommand();
+        binary request = Serializable::serialize({"operation": "document-info", "request": {"data": pdf_data}});
+
+        # a complete request gives a result
+        Process ok(cmd.qore, cmd.args, cmd.options);
+        ok.write(request);
+        ok.closeStdin();
+        assertTrue(ok.wait(60s));
+        assertEq(0, ok.exitCode());
+        hash<auto> rv = childResult(readAll(ok));
+        assertEq(2, rv.result.page_count, "a complete request has a result");
+
+        # the input ends in the middle of the request
+        Process part(cmd.qore, cmd.args, cmd.options);
+        part.write(request.substr(0, request.size() / 2));
+        part.closeStdin();
+        assertTrue(part.wait(60s), "the child ends at the end of an incomplete input");
+        rv = childResult(readAll(part));
+        assertTrue(exists rv.error, "an incomplete request is an error");
+        assertFalse(exists rv.result);
+
+        # no input
+        Process none(cmd.qore, cmd.args, cmd.options);
+        none.closeStdin();
+        assertTrue(none.wait(60s), "the child ends without input");
+        rv = childResult(readAll(none));
+        assertTrue(exists rv.error, "an empty request is an error");
+    }
+
+    #! returns the result in the output of the child: the data before the trailer, which is last
+    private hash<auto> childResult(binary out) {
+        assertGt(36, out.size(), "the output has a trailer");
+        *list<string> m = (out.substr(-36).toString() =~ x/^\nQORE-PDF-RESULT ([0-9]{18})\n$/);
+        assertEq(1, m.size(), "the output ends with a trailer");
+        int len = m[0].toInt();
+        return Serializable::deserialize(out.substr(out.size() - 36 - len, len));
+    }
+
+    #! a sandboxed caller gets the operation in a child, and cannot start a process itself
+    governedTest() {
+        SandboxManager sm();
+        sm.setFilesystemDefaultPolicy(False);
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse(Source, "sandboxed");
+        assertEq(("first page", "second page"), map trim($1.text), p.callFunction("run", pdf_data),
+            "a sandboxed caller gets the text of the document");
+        assertEq(2, p.callFunction("info", pdf_data), "a sandboxed caller gets the information of the document");
+        assertEq("FILESYSTEM-ACCESS-DENIED", p.callFunction("spawn"), "the sandboxed code cannot start a process");
+
+        # in a governed call of the sandboxed Program
+        assertEq(2, SandboxManager::callGoverned(auto sub () {
+            return (new PdfDocumentInfoDataProvider()).doRequest({"data": pdf_data}).page_count;
+        }, p), "a governed call gets the operation");
+        assertEq("FILESYSTEM-ACCESS-DENIED", SandboxManager::callGoverned(string sub () {
+            try {
+                Process proc("/bin/true");
+                proc.wait();
+                return "started";
+            } catch (hash<ExceptionInfo> ex) {
+                return ex.err;
+            }
+        }, p), "a governed call cannot start a process itself");
+
+        # a Program that cannot use external processes
+        Program np(PO_NEW_STYLE | PO_NO_EXTERNAL_PROCESS | PO_NO_FILESYSTEM);
+        np.parse("%requires PdfDataProvider\nauto sub run(binary d) { return "
+            "PdfDataProvider::PdfLimits::extractText(d); }\n", "no-process");
+        assertEq(2, np.callFunction("run", pdf_data).size(), "a Program without external processes gets the text");
+    }
+
+    #! the child reads no file or location: a request given to run() with paths or locations is refused, from any caller
+    childFilesTest() {
+        string file = tmp + "/files-input.pdf";
+        string out = tmp + "/files-output.pdf";
+        writeData(file, pdf_data);
+        list<auto> cases = (
+            ("document-info", {"input_path": file}, "input_path"),
+            ("document-info", {"location": "file://" + file}, "location"),
+            ("document-info", {"location": "http://127.0.0.1:1/input.pdf"}, "location"),
+            ("extract-text", {"input_path": file, "page_index": 0}, "input_path"),
+            ("add-image", {"data": pdf_data, "image": {"image_path": file}}, "image_path"),
+            ("add-text", {"data": pdf_data, "text": {"text": "x", "style": {"font":
+                {"font_path": file}}}}, "font_path"),
+        );
+        foreach list<auto> c in (cases) {
+            # unrestricted code
+            try {
+                PdfLimits::run(c[0], c[1]);
+                assertTrue(False, sprintf("%s with %s is refused", c[0], c[2]));
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq("PERMISSION-DENIED", ex.err, ex.desc);
+                assertRegex(c[2] + "\" field", ex.desc);
+            }
+        }
+        # an output path given to run() is refused as well, and nothing is written
+        assertThrows("PERMISSION-DENIED", "\"output_path\" field", \PdfLimits::run(), ("rotate", {"data": pdf_data,
+            "degrees": 90, "pages": (0,), "output_path": out}));
+        assertFalse(is_file(out), "no output file is written");
+
+        # a Program that may not use files or the network, with run() and with runLimited(); an address on the
+        # loopback that no connection reaches, and no process started
+        Socket listener();
+        listener.bind("127.0.0.1:0");
+        listener.listen();
+        string address = sprintf("http://127.0.0.1:%d/input.pdf", listener.getSocketInfo().port);
+        list<auto> restricted_cases = cases + (
+            ("document-info", {"location": address}, "location"),
+            ("add-watermark", {"data": pdf_data, "watermark": {"image_path": file}}, "image_path"),
+            ("add-signature-field", {"data": pdf_data, "signature": {"label_font": {"font_path": file}}},
+                "font_path"),
+        );
+        Program np(PO_NEW_STYLE | PO_NO_FILESYSTEM | PO_NO_NETWORK);
+        np.parse("%requires PdfDataProvider\n"
+            "string sub run(string op, hash<auto> req) { try { PdfDataProvider::PdfLimits::run(op, req); "
+            "return \"done\"; } catch (hash<ExceptionInfo> ex) { return ex.err; } }\n"
+            "string sub runLimited(string op, hash<auto> req) { try { PdfDataProvider::PdfActionBase::runLimited(op, "
+            "{}, hash<auto> sub () { return req; }); return \"done\"; } catch (hash<ExceptionInfo> ex) { "
+            "return ex.err; } }\n", "no-files");
+        int started = PdfLimits::getStartedCount();
+        foreach list<auto> c in (restricted_cases) {
+            assertEq("PERMISSION-DENIED", np.callFunction("run", c[0], c[1]),
+                sprintf("restricted code: run() %s with %s is refused", c[0], c[2]));
+            assertEq("PERMISSION-DENIED", np.callFunction("runLimited", c[0], c[1]),
+                sprintf("restricted code: runLimited() %s with %s is refused", c[0], c[2]));
+        }
+        assertEq(started, PdfLimits::getStartedCount(), "no child process was started for a refused request");
+        assertNothing(listener.accept(0), "no connection reached the address");
+        assertEq("done", np.callFunction("run", "document-info", {"data": pdf_data}),
+            "restricted code gets the operation on data");
+        assertEq(started + 1, PdfLimits::getStartedCount());
+
+        # the child refuses a path or a location itself, also when it gets one without this process's checks
+        hash<auto> cmd = PdfLimits::getChildCommand();
+        foreach hash<auto> req in (({"input_path": file}, {"location": address}, {"data": pdf_data,
+                "image": {"image_path": file}})) {
+            string op = req.image ? "add-image" : "document-info";
+            Process child(cmd.qore, cmd.args, cmd.options + {"stdin": new BinaryInputStream(
+                Serializable::serialize({"operation": op, "request": req}))});
+            assertTrue(child.wait(60s));
+            hash<auto> rv = childResult(readAll(child));
+            assertEq("PERMISSION-DENIED", rv.error.err, sprintf("the child refuses %y", keys req));
+            # by its own rule, before the restrictions of its program
+            assertRegex("in the child process of a PDF operation", rv.error.desc, sprintf("the child's rule: %y",
+                keys req));
+        }
+        assertNothing(listener.accept(0), "no connection reached the address from the child");
+    }
+
+    #! the data of a request are limited before they are read or copied; a large input is sent within the time limit
+    inputTest() {
+        # data over the limit are refused at once, before the operation waits for a place
+        date start = now_us();
+        checkLimitDesc("^the input of the PDF operation exceeds", PdfLimits::ReasonTooLarge, \PdfLimits::run(),
+            "document-info", {"data": binary(strmul(" ", PdfLimits::MaxInput + 1))});
+        assertLt(10s, now_us() - start, "refused at once");
+
+        # a file over the limit is refused before it is read (a sparse file: it uses no space)
+        string big = tmp + "/big.pdf";
+        {
+            File f();
+            f.open2(big, O_CREAT | O_WRONLY | O_TRUNC);
+            f.setPos(PdfLimits::MaxInput);
+            f.write("x");
+            f.close();
+        }
+        start = now_us();
+        checkLimitDesc("^the files of the PDF operation exceed", PdfLimits::ReasonTooLarge,
+            \(new PdfDocumentInfoDataProvider()).doRequest(), {"input_path": big});
+        assertLt(10s, now_us() - start, "refused before it is read");
+        unlink(big);
+
+        # an image or font file over the limit as well
+        {
+            File f();
+            f.open2(big, O_CREAT | O_WRONLY | O_TRUNC);
+            f.setPos(PdfLimits::MaxInput);
+            f.write("x");
+            f.close();
+        }
+        checkLimitDesc("^the files of the PDF operation exceed", PdfLimits::ReasonTooLarge,
+            \(new PdfAddImageDataProvider()).doRequest(), {"data": pdf_data, "return_data": True,
+            "image": {"image_path": big}});
+
+        # a location over the limit is refused while it is read
+        checkLimitDesc("^the location .* exceeds", PdfLimits::ReasonTooLarge,
+            \(new PdfDocumentInfoDataProvider()).doRequest(), {"location": "file://" + big});
+        unlink(big);
+
+        # the inputs of a merge are counted together, before any is read
+        list<string> halves = ();
+        for (int i = 0; i < 2; ++i) {
+            string half = sprintf("%s/half-%d.pdf", tmp, i);
+            File f();
+            f.open2(half, O_CREAT | O_WRONLY | O_TRUNC);
+            f.setPos(PdfLimits::MaxInput / 2);
+            f.write("x");
+            f.close();
+            push halves, half;
+        }
+        start = now_us();
+        checkLimitDesc("^the files of the PDF operation exceed", PdfLimits::ReasonTooLarge,
+            \(new PdfMergeDocumentDataProvider()).doRequest(), {"inputs": halves, "return_data": True});
+        assertLt(10s, now_us() - start, "merge inputs are refused before they are read");
+        map unlink($1), halves;
+
+        # large documents that do not compress are sent with little work in this process
+        foreach int mb in ((25, 50, 100)) {
+            binary doc = largeDocument(mb * 1024 * 1024);
+            float cpu = processorSeconds();
+            start = now_us();
+            assertEq(1, PdfLimits::run("document-info", {"data": doc}).page_count);
+            date took = now_us() - start;
+            cpu = processorSeconds() - cpu;
+            assertLt(10s, took, sprintf("%d MB in less than 10 seconds", mb));
+            assertLt(5.0, cpu, sprintf("%d MB with less than 5 seconds of processor time in this process", mb));
+        }
+
+        # a large document that does not compress is sent to the child and answered well within the time limit: the
+        # input and the result are passed in chunks
+        binary large = largeDocument(200 * 1024 * 1024);
+        start = now_us();
+        assertEq(1, PdfLimits::run("document-info", {"data": large}).page_count);
+        assertLt(20s, now_us() - start, "a 200 MB document is sent in less than 20 seconds");
+        # editing it needs more than the memory limit: the C++ allocation failure of the libraries is too-large
+        checkLimit(PdfLimits::ReasonTooLarge, \PdfLimits::run(), "encrypt", {"data": large, "owner_password": "o"});
+        # and a result of 100 MB comes back
+        large = largeDocument(100 * 1024 * 1024);
+        start = now_us();
+        hash<auto> rv = PdfLimits::run("rotate", {"data": large, "degrees": 90, "pages": (0,)});
+        assertGt(100 * 1024 * 1024, rv.data.size(), "the result has the size of the document");
+        assertLt(30s, now_us() - start, "a 100 MB result is received in less than 30 seconds");
+    }
+
+    #! childMain() refuses to run in a process that the module did not start as its child, and changes nothing
+    parentStateTest() {
+        string file = tmp + "/parent-state.pdf";
+        writeData(file, pdf_data);
+        # in a process of its own with an empty standard input, so that a call that is not refused ends
+        hash<auto> cmd = PdfLimits::getChildCommand();
+        string code = "%requires PdfDataProvider\n"
+            "string sub call() { try { PdfDataProvider::PdfLimits::childMain(); return \"ran\"; } "
+            "catch (hash<ExceptionInfo> ex) { return ex.err + \": \" + ex.desc; } }\n"
+            "Program np(PO_NEW_STYLE | PO_NO_FILESYSTEM | PO_NO_NETWORK | PO_NO_PROCESS_CONTROL "
+            "| PO_NO_EXTERNAL_PROCESS);\n"
+            "np.parse(\"%requires PdfDataProvider\\nstring sub call() { try { "
+            "PdfDataProvider::PdfLimits::childMain(); return 'ran'; } catch (hash<ExceptionInfo> ex) { "
+            "return ex.err + ': ' + ex.desc; } }\\n\", \"restricted\");\n"
+            "printf(\"%s\\n%s\\n%s\\n\", call(), np.callFunction(\"call\"), "
+            "PdfDataProvider::PdfLimits::inChild() ? \"child\" : \"parent\");\n";
+        Process p(cmd.qore, ("-e", code), cmd.options - "kill_on_parent_exit" + {
+            "stdin": new BinaryInputStream(binary()),
+        });
+        assertTrue(p.wait(MaxShortTime), "the process ends");
+        # read as single-byte text: whatever a call that is not refused writes can be matched
+        list<string> res = select readAll(p).toString("ISO-8859-1").split("\n"), $1 != "";
+        assertRegex("^PERMISSION-DENIED: .*runs only as the program of the child process", res[0] ?? "",
+            "childMain() outside the child");
+        assertRegex("^PERMISSION-DENIED: .*runs only as the program of the child process", res[1] ?? "",
+            "childMain() from restricted code");
+        assertEq("parent", res[2], "the process did not become a child");
+        assertFalse(PdfLimits::inChild(), "this process is not a child");
+        # the host's own operations with paths run in a child process as before
+        int started = PdfLimits::getStartedCount();
+        hash<auto> rv = (new PdfDocumentInfoDataProvider()).doRequest({"input_path": file});
+        assertEq(2, rv.page_count, "a host operation with a path");
+        assertEq(started + 1, PdfLimits::getStartedCount(), "it runs in a child process");
+    }
+
+    #! every public method of the module that opens, reads, measures or writes a file refuses code that may not use
+    #! files, before it touches the file; unrestricted code gets the file
+    helperAccessTest() {
+        string file = tmp + "/helper-input.pdf";
+        string marker = "harmless-marker-" + get_random_string();
+        binary content = pdf_data + binary("\n%" + marker + "\n");
+        writeData(file, content);
+        string image = tmp + "/helper-image.png";
+        writeData(image, Png);
+        string out = tmp + "/helper-output.pdf";
+        string loc = "file://" + file;
+        # method: the code of the call, with $f the file, $i the image, $o the output and $l a location of the file
+        hash<string, string> calls = {
+            "PdfActionBase::inputData (path)": "PdfActionBase::inputData({\"input_path\": $f})",
+            "PdfActionBase::inputData (location)": "PdfActionBase::inputData({\"location\": $l})",
+            "PdfActionBase::readInputFile": "PdfActionBase::readInputFile($f)",
+            "PdfActionBase::readFileForChild": "PdfActionBase::readFileForChild($f, \"x\")",
+            "PdfActionBase::readLocationForChild": "PdfActionBase::readLocationForChild($l)",
+            "PdfActionBase::childRequest": "PdfActionBase::childRequest({\"input_path\": $f})",
+            "PdfActionBase::imageForChild": "PdfActionBase::imageForChild({\"image_path\": $i})",
+            "PdfActionBase::fontForChild": "PdfActionBase::fontForChild({\"font_path\": $f})",
+            "PdfActionBase::checkFileSizes": "PdfActionBase::checkFileSizes({\"input_path\": $f})",
+            "PdfActionBase::runLimited": "PdfActionBase::runLimited(\"document-info\", {\"input_path\": $f}, "
+                "hash<auto> sub () { return {\"data\": PdfActionBase::readInputFile($f)}; })",
+            "PdfActionBase::loadDocument": "PdfActionBase::loadDocument({\"input_path\": $f})",
+            "PdfActionBase::loadEditor": "PdfActionBase::loadEditor({\"input_path\": $f})",
+            "PdfActionBase::loadEditorWithPassword": "PdfActionBase::loadEditorWithPassword({\"input_path\": $f})",
+            "PdfActionBase::getRendererData": "PdfActionBase::getRendererData({\"input_path\": $f})",
+            "PdfActionBase::validateImageSpec": "PdfActionBase::validateImageSpec({\"image_path\": $i})",
+            "PdfActionBase::validateFontSpec": "PdfActionBase::validateFontSpec({\"font_path\": $f})",
+            "PdfActionBase::replaceFile": "PdfActionBase::replaceFile($o, binary(\"x\"))",
+            "PdfActionBase::writeBinaryFile": "PdfActionBase::writeBinaryFile($o, binary(\"x\"))",
+            "PdfActionBase::makeOutputResponse": "PdfActionBase::makeOutputResponse(binary(\"x\"), "
+                "{\"output_path\": $o})",
+            "PdfActionBase::makeEditorOutputResponse": "PdfActionBase::makeEditorOutputResponse(binary(\"x\"), "
+                "{\"output_path\": $o})",
+            "PdfActionBase::saveDocumentOutput": "PdfActionBase::saveDocumentOutput(new PdfDocument(blank()), "
+                "{\"output_path\": $o})",
+            "PdfActionBase::saveEditorOutput": "PdfActionBase::saveEditorOutput(new PdfEditor(blank()), "
+                "{\"output_path\": $o})",
+        };
+        string src = "%requires PdfDataProvider\n%requires pdf\n"
+            "binary sub blank() { PdfWriter w(); w.addBlankPage(); return w.saveToMemory(); }\n";
+        int i = 0;
+        hash<string, string> fname = {};
+        foreach hash<auto> c in (calls.pairIterator()) {
+            string code = c.value;
+            code = replace(code, "$f", sprintf("%y", file));
+            code = replace(code, "$i", sprintf("%y", image));
+            code = replace(code, "$o", sprintf("%y", out));
+            code = replace(code, "$l", sprintf("%y", loc));
+            code = replace(code, "PdfActionBase::", "PdfDataProvider::PdfActionBase::");
+            fname{c.key} = sprintf("c%d", ++i);
+            src += sprintf("auto sub %s() { return %s; }\n", fname{c.key}, code);
+        }
+        Program np(PO_NEW_STYLE | PO_NO_FILESYSTEM);
+        np.parse(src, "helpers");
+        int started = PdfLimits::getStartedCount();
+        foreach hash<auto> c in (calls.pairIterator()) {
+            try {
+                auto rv = np.callFunction(fname{c.key});
+                assertTrue(False, sprintf("%s is refused for code that may not use files (got %y)", c.key,
+                    rv.typeCode()));
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq("PERMISSION-DENIED", ex.err, sprintf("%s: %s", c.key, ex.desc));
+                assertFalse(ex.desc =~ /harmless-marker/, c.key + ": nothing of the file in the error");
+            }
+        }
+        assertEq(started, PdfLimits::getStartedCount(), "no child process was started for restricted code");
+        assertFalse(is_file(out), "no output file is written for restricted code");
+
+        # unrestricted code: the readers give the file
+        assertEq(content, PdfActionBase::readInputFile(file), "readInputFile() for unrestricted code");
+        assertEq(content, PdfActionBase::readFileForChild(file, "x"), "readFileForChild() for unrestricted code");
+        assertEq(content, PdfActionBase::inputData({"input_path": file}), "inputData() for unrestricted code");
+        assertEq(content, PdfActionBase::readLocationForChild(loc), "readLocationForChild() for unrestricted code");
+        assertEq(content, PdfActionBase::childRequest({"input_path": file}).data, "childRequest()");
+        assertEq(Png, PdfActionBase::imageForChild({"image_path": image}).image_data, "imageForChild()");
+        assertEq(content, PdfActionBase::fontForChild({"font_path": file}).font_data, "fontForChild()");
+        PdfActionBase::checkFileSizes({"input_path": file});
+
+        # a location on the network for code that may not use the network: refused before it is connected to
+        Socket listener();
+        listener.bind("127.0.0.1:0");
+        listener.listen();
+        on_exit listener.close();
+        string address = sprintf("http://127.0.0.1:%d/input.pdf", listener.getSocketInfo().port);
+        Program nnp(PO_NEW_STYLE | PO_NO_NETWORK);
+        nnp.parse("%requires PdfDataProvider\n"
+            "string sub read(string loc) { try { PdfDataProvider::PdfActionBase::readLocationForChild(loc); "
+            "return 'read'; } catch (hash<ExceptionInfo> ex) { return ex.err; } }\n"
+            "string sub input(string loc) { try { PdfDataProvider::PdfActionBase::inputData({'location': loc}); "
+            "return 'read'; } catch (hash<ExceptionInfo> ex) { return ex.err; } }\n", "network");
+        assertEq("PERMISSION-DENIED", nnp.callFunction("read", address), "readLocationForChild() for the network");
+        assertEq("PERMISSION-DENIED", nnp.callFunction("input", address), "inputData() for the network");
+        assertNothing(listener.accept(0), "no connection was made for restricted code");
+    }
+
+    #! a slow input is read by its caller's thread and holds no place: other keys run at once
+    slowInputTest() {
+        # two operations whose input comes slowly (code that makes the request, and a location that does not answer)
+        Queue entered();
+        Queue go();
+        Queue results();
+        # a failed row ends the slow inputs too
+        on_exit {
+            go.push(True);
+            go.push(True);
+        }
+        foreach string key in (("s1", "s2")) {
+            background sub () {
+                try {
+                    PdfLimits::runWithInput("document-info", hash<auto> sub () {
+                        entered.push(True);
+                        go.get(MaxShortTime);
+                        return {"data": pdf_data};
+                    }, key);
+                    results.push("done");
+                } catch (hash<ExceptionInfo> ex) {
+                    results.push(ex.err);
+                }
+            }();
+        }
+        entered.get(MaxShortTime);
+        entered.get(MaxShortTime);
+        assertFalse(PdfLimits::waitForOperations(1, 0), "two slow inputs hold no place");
+        date start = now_us();
+        assertEq(2, PdfLimits::extractText(pdf_data, "c").size(), "a third key runs at once");
+        assertEq(2, PdfLimits::extractText(pdf_data, "s1").size(), "a key with a slow input runs another operation");
+        assertLt(MaxShortTime, now_us() - start, "without waiting for the slow inputs");
+        go.push(True);
+        go.push(True);
+        assertEq("done", results.get(MaxShortTime), "a slow input");
+        assertEq("done", results.get(MaxShortTime), "a slow input");
+
+        # locations that accept and do not answer
+        Socket listener();
+        listener.bind("127.0.0.1:0");
+        listener.listen();
+        string address = sprintf("http://127.0.0.1:%d/input.pdf", listener.getSocketInfo().port);
+        foreach string key in (("s1", "s2")) {
+            background sub () {
+                try {
+                    PdfLimits::callWithKey(key, sub () {
+                        (new PdfDocumentInfoDataProvider()).doRequest({"location": address});
+                    });
+                    results.push("done");
+                } catch (hash<ExceptionInfo> ex) {
+                    results.push(ex.arg.reason ?? ex.err);
+                }
+            }();
+        }
+        list<Socket> conns = ();
+        # a failed row ends the slow locations too
+        on_exit {
+            listener.close();
+            foreach Socket conn in (conns) {
+                conn.close();
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            *Socket conn = listener.accept(MaxShortTime.durationMilliseconds());
+            assertTrue(exists conn, "a slow location is read before the operation has a place");
+            push conns, conn;
+        }
+        assertFalse(PdfLimits::waitForOperations(1, 0), "two slow locations hold no place");
+        start = now_us();
+        assertEq(2, PdfLimits::extractText(pdf_data, "c").size(), "a third key runs at once");
+        assertLt(MaxShortTime, now_us() - start, "without waiting for the slow locations");
+        # the locations answer that there is no document: the operations end with an error, not busy (no new
+        # connection can be made)
+        listener.close();
+        foreach Socket conn in (conns) {
+            conn.send("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        for (int i = 0; i < 2; ++i) {
+            assertNeq("busy", results.get(MaxShortTime), "a location that ends without data is not busy");
+        }
+    }
+
+    #! the input of each operation is limited; operations that read or wait never refuse each other for their input
+    inputMemoryTest() {
+        int mib = 1024 * 1024;
+        # a document of 150 MiB: two of them are more than the input of one operation may be
+        string big = tmp + "/memory-big.pdf";
+        writeData(big, pdf_data + binary(strmul(" ", 150 * mib)));
+        on_exit unlink(big);
+        PdfDocumentInfoDataProvider info();
+        foreach *string key in ((NOTHING, "x")) {
+            Queue held();
+            Queue go();
+            Queue results();
+            # a failed row ends the operation that holds the input too
+            on_exit {
+                go.push(True);
+            }
+            # an operation, without a key or with the key "x" named by code outside callWithKey(), reads the
+            # document with the module's reader and holds it, until the test releases it
+            background sub () {
+                try {
+                    PdfLimits::runWithInput("document-info", hash<auto> sub () {
+                        binary data = PdfActionBase::readLocationForChild("file://" + big);
+                        held.push(True);
+                        go.get();
+                        return {"data": data};
+                    }, key);
+                    results.push("done");
+                } catch (hash<ExceptionInfo> ex) {
+                    results.push(sprintf("%s: %s", ex.err, ex.desc));
+                }
+            }();
+            held.get(MaxShortTime);
+            # meanwhile, actions that read the same document from its file and its location work: without a key,
+            # and inside callWithKey() with the same key
+            string what = key ? "with the key named from outside" : "without a key";
+            foreach hash<auto> req in (({"input_path": big}, {"location": "file://" + big})) {
+                hash<auto> rv = key ? PdfLimits::callWithKey(key, \info.doRequest(), req) : info.doRequest(req);
+                assertEq(2, rv.page_count, what + ": " + req.firstKey());
+            }
+            go.push(True);
+            assertEq("done", results.get(MaxShortTime), what + ": the operation that held the input");
+        }
+
+        # four actions at once without a key, each with 70 MiB, all work
+        string large = tmp + "/memory-large.pdf";
+        writeData(large, pdf_data + binary(strmul(" ", 70 * mib)));
+        on_exit unlink(large);
+        Queue results();
+        Counter done(4);
+        for (int i = 0; i < 4; ++i) {
+            background sub () {
+                on_exit done.dec();
+                try {
+                    results.push(info.doRequest({"input_path": large}).page_count);
+                } catch (hash<ExceptionInfo> ex) {
+                    results.push(sprintf("%s: %s", ex.err, ex.desc));
+                }
+            }();
+        }
+        done.waitForZero();
+        for (int i = 0; i < 4; ++i) {
+            assertEq(2, results.get(0), sprintf("action %d of four with 70 MiB each", i + 1));
+        }
+
+        # the input of one operation stops at the limit, also when it reads several locations
+        int reads = 0;
+        checkLimitDesc("^the input of the PDF operation exceeds", PdfLimits::ReasonTooLarge,
+            \PdfActionBase::runLimited(), "document-info", {}, hash<auto> sub () {
+                PdfActionBase::readLocationForChild("file://" + big);
+                ++reads;
+                PdfActionBase::readLocationForChild("file://" + big);
+                ++reads;
+                return {"data": pdf_data};
+            });
+        assertEq(1, reads, "the second location is refused");
+        # the count belongs to that operation only
+        assertEq(2, PdfActionBase::runLimited("document-info", {}, hash<auto> sub () {
+            return {"data": PdfActionBase::readLocationForChild("file://" + big)};
+        }).page_count, "the next operation counts its own input");
+        # a nested operation counts its own input, and the outer operation's count is kept for it
+        reads = 0;
+        checkLimitDesc("^the input of the PDF operation exceeds", PdfLimits::ReasonTooLarge,
+            \PdfActionBase::runLimited(), "document-info", {}, hash<auto> sub () {
+                PdfActionBase::readLocationForChild("file://" + big);
+                assertEq(2, PdfActionBase::runLimited("document-info", {}, hash<auto> sub () {
+                    return {"data": PdfActionBase::readLocationForChild("file://" + big)};
+                }).page_count, "a nested operation");
+                ++reads;
+                PdfActionBase::readLocationForChild("file://" + big);
+                ++reads;
+                return {"data": pdf_data};
+            });
+        assertEq(1, reads, "the outer operation's second location is refused after the nested operation");
+        # outside an operation, each location is limited by itself
+        int size = pdf_data.size() + 150 * mib;
+        assertEq(size, PdfActionBase::readLocationForChild("file://" + big).size());
+        assertEq(size, PdfActionBase::readLocationForChild("file://" + big).size());
+
+        # no code outside the module can change a count
+        assertThrows("UNKNOWN-METHOD", \call_static_method(), ("PdfDataProvider::PdfLimits", "reserveInput", 1));
+        assertThrows("UNKNOWN-METHOD", \call_static_method(), ("PdfDataProvider::PdfActionBase", "countInput", 1));
+    }
+
+    #! returns how threads are stopped: cancelled (cancel_thread()), or interrupted (the Program that governs them)
+    /** @return a hash with \c how (the name, for the assertions), \c err (the exception that a stopped thread
+        raises), \c wrap (calls the code of a thread as it is stopped: directly, or governed by the Program), \c stop
+        (stops the threads with the given IDs) and \c clear (ends the stop)
+    */
+    private hash<auto> stopVariant(string how) {
+        if (how == "limited") {
+            # the calls are governed by a Program with a wall time limit; a call of the same limit that starts after
+            # them and waits until the limit has run out shows that theirs has run out too
+            SandboxManager sm();
+            sm.setWallTimeLimit(LimitMs);
+            Program p(PO_NEW_STYLE);
+            p.setSandboxManager(sm);
+            p.parse("", "limited");
+            return {
+                "how": how,
+                "err": "SANDBOX-TIMEOUT",
+                "wrap": auto sub (code call) { return SandboxManager::callGoverned(call, p); },
+                "stop": sub (list<int> tids) {
+                    try {
+                        SandboxManager::callGoverned(sub () {
+                            Queue never();
+                            never.get();
+                        }, p);
+                    } catch (hash<ExceptionInfo> ex) {
+                        if (ex.err != "SANDBOX-TIMEOUT") {
+                            rethrow;
+                        }
+                    }
+                },
+                "clear": sub () {},
+            };
+        }
+        if (how == "cancelled") {
+            return {
+                "how": how,
+                "err": "THREAD-CANCELLED",
+                "wrap": auto sub (code call) { return call(); },
+                "stop": sub (list<int> tids) { map cancel_thread($1), tids; },
+                "clear": sub () {},
+            };
+        }
+        SandboxManager sm();
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse("", "interrupted");
+        return {
+            "how": how,
+            "err": "PROGRAM-INTERRUPTED",
+            "wrap": auto sub (code call) { return SandboxManager::callGoverned(call, p); },
+            "stop": sub (list<int> tids) { sm.requestInterrupt(); },
+            "clear": sub () { sm.clearInterrupt(); },
+        };
+    }
+
+    #! two operations with keys of their own hold both places and are stopped while their children run; then all
+    #! places are free, a normal action works, and so do the keys
+    stoppedPlacesTest(hash<auto> v) {
+        string how = v.how;
+        list<string> op_keys = (how + "-1", how + "-2");
+        Queue results();
+        list<int> tids = ();
+        list<int> kids = ();
+        foreach string key in (op_keys) {
+            int started = PdfLimits::getStartedCount();
+            push tids, background sub () {
+                try {
+                    v.wrap(auto sub () { return PdfLimits::run("process-id", {}, key); });
+                    results.push("done");
+                } catch (hash<ExceptionInfo> ex) {
+                    results.push(ex.err);
+                }
+            }();
+            assertTrue(PdfLimits::waitStartedCount(started + 1, MaxShortTime), how + ": the child was started");
+            # each child is stopped as soon as it was started (a Qore process that has yet to start up), so that the
+            # threads are stopped while their operations hold the places
+            list<int> new_kids = select children(getpid()), !inlist($1, kids);
+            assertEq(1, new_kids.size(), how + ": one more child runs");
+            kill(new_kids[0], SIGSTOP);
+            kids += new_kids;
+        }
+        assertTrue(PdfLimits::waitForOperations(2, 0), how + ": both places are held");
+        v.stop(tids);
+        map kill($1, SIGCONT), kids;
+        assertEq((v.err, v.err), (results.get(MaxShortTime), results.get(MaxShortTime)), how + ": both operations end");
+        v.clear();
+        assertFalse(PdfLimits::waitForOperations(1, 0), how + ": no operation holds a place");
+        assertEq((), children(getpid()), how + ": no child is left");
+        # a normal action works, and so do operations with the keys of the stopped ones, without a wait
+        date start = now_us();
+        assertEq(2, (new PdfDocumentInfoDataProvider()).doRequest({"data": pdf_data}).page_count,
+            how + ": a normal action");
+        foreach string key in (op_keys) {
+            assertNeq(getpid(), PdfLimits::run("process-id", {}, key), how + ": the key " + key);
+        }
+        assertLt(PdfLimits::MaxWait, now_us() - start, how + ": without a wait for a place or a key");
+    }
+
+    #! a thread stopped inside callWithKey() has no key afterwards
+    stoppedKeyTest(hash<auto> v) {
+        Queue ready();
+        Queue key();
+        int tid = background sub () {
+            try {
+                v.wrap(sub () {
+                    PdfLimits::callWithKey(v.how + "-key", sub () {
+                        ready.push(True);
+                        # waits until the thread is stopped
+                        (new Queue()).get();
+                    });
+                });
+            } catch (hash<ExceptionInfo> ex) {
+                clear_thread_cancel();
+                key.push({"err": ex.err, "key": PdfLimits::getKey()});
+            }
+        }();
+        ready.get(MaxShortTime);
+        v.stop((tid,));
+        assertEq({"err": v.err, "key": NOTHING}, key.get(MaxShortTime), v.how + ": no key after callWithKey()");
+        v.clear();
+    }
+
+    #! the input count of an operation whose thread is stopped is given back: outside an operation, nothing is counted
+    stoppedCountTest(hash<auto> v) {
+        int mib = 1024 * 1024;
+        string big = tmp + "/stopped-big.pdf";
+        writeData(big, pdf_data + binary(strmul(" ", 150 * mib)));
+        on_exit unlink(big);
+        Queue ready();
+        Queue sizes();
+        int tid = background sub () {
+            try {
+                v.wrap(sub () {
+                    PdfActionBase::runLimited("document-info", {}, hash<auto> sub () {
+                        ready.push(True);
+                        # waits until the thread is stopped
+                        (new Queue()).get();
+                    });
+                });
+            } catch (hash<ExceptionInfo> ex) {
+                clear_thread_cancel();
+                try {
+                    int one = PdfActionBase::readLocationForChild("file://" + big).size();
+                    int two = PdfActionBase::readLocationForChild("file://" + big).size();
+                    sizes.push(sprintf("%s: %d %d", ex.err, one, two));
+                } catch (hash<ExceptionInfo> ex1) {
+                    sizes.push(sprintf("%s: %s: %s", ex.err, ex1.err, ex1.desc));
+                }
+            }
+        }();
+        ready.get(MaxShortTime);
+        v.stop((tid,));
+        int size = pdf_data.size() + 150 * mib;
+        assertEq(sprintf("%s: %d %d", v.err, size, size), sizes.get(MaxShortTime),
+            v.how + ": after the stopped operation, reads outside an operation are not counted");
+        v.clear();
+    }
+
+    #! calls the code with the sandbox limits given and returns how it ended: "done", or the error and its reason
+    private string limitedCall(code call, *int wall_ms, *int memory) {
+        SandboxManager sm();
+        if (wall_ms) {
+            sm.setWallTimeLimit(wall_ms);
+        }
+        if (memory) {
+            sm.setMemoryLimit(memory);
+        }
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse("", "limited");
+        try {
+            SandboxManager::callGoverned(call, p);
+            return "done";
+        } catch (hash<ExceptionInfo> ex) {
+            return ex.err + (ex.arg.reason ? ": " + ex.arg.reason : "");
+        }
+    }
+
+    #! holds all places with operations of keys of their own whose children are stopped
+    /** @return what releasePlaces() needs
+    */
+    private hash<auto> holdPlaces(string prefix) {
+        Queue results();
+        list<int> kids = ();
+        for (int i = 1; i <= PdfLimits::Places; ++i) {
+            int started = PdfLimits::getStartedCount();
+            string key = sprintf("%s-%d", prefix, i);
+            background sub () {
+                try {
+                    PdfLimits::run("process-id", {}, key);
+                    results.push("done");
+                } catch (hash<ExceptionInfo> ex) {
+                    results.push(ex.err);
+                }
+            }();
+            assertTrue(PdfLimits::waitStartedCount(started + 1, MaxShortTime), prefix + ": a child holds a place");
+            # stopped before it starts up (see stoppedPlacesTest())
+            list<int> new_kids = select children(getpid()), !inlist($1, kids);
+            assertEq(1, new_kids.size(), prefix + ": one more child runs");
+            kill(new_kids[0], SIGSTOP);
+            kids += new_kids;
+        }
+        assertTrue(PdfLimits::waitForOperations(PdfLimits::Places, 0), prefix + ": all places are held");
+        return {"prefix": prefix, "kids": kids, "results": results};
+    }
+
+    #! lets the operations of holdPlaces() end
+    private releasePlaces(hash<auto> held) {
+        map kill($1, SIGCONT), held.kids;
+        for (int i = 0; i < held.kids.size(); ++i) {
+            assertEq("done", held.results.get(MaxShortTime), held.prefix + ": an operation that held a place ends");
+        }
+    }
+
+    #! after a stopped operation: no place is held, no child is left, and an operation with the key works at once
+    private checkNothingKept(string what, string key) {
+        assertFalse(PdfLimits::waitForOperations(1, 0), what + ": no operation holds a place");
+        assertEq((), children(getpid()), what + ": no child is left");
+        date start = now_us();
+        assertNeq(getpid(), PdfLimits::run("process-id", {}, key), what + ": an operation with the key");
+        assertLt(PdfLimits::MaxWait, now_us() - start, what + ": without a wait for a place or a key");
+    }
+
+    #! a wall time limit that runs out while the operation waits for a place: it has taken nothing, so nothing is kept
+    placeWaitLimitTest() {
+        hash<auto> held = holdPlaces("place-wait");
+        int started = PdfLimits::getStartedCount();
+        string err = limitedCall(sub () { PdfLimits::run("process-id", {}, "place-wait-limited"); }, LimitMs);
+        int started_after = PdfLimits::getStartedCount();
+        releasePlaces(held);
+        assertEq("SANDBOX-TIMEOUT", err, "the limit is reported as the limit");
+        assertEq(started, started_after, "the limited operation started no child");
+        checkNothingKept("waiting for a place", "place-wait-limited");
+    }
+
+    #! a wall time limit that runs out after an operation, in a governed call inside callWithKey(): the key stays
+    #! until callWithKey() returns, and is given back then
+    keyOutsideLimitTest() {
+        string err;
+        *string key_inside;
+        PdfLimits::callWithKey("key-outside", sub () {
+            err = limitedCall(sub () {
+                PdfLimits::run("process-id", {});
+                # waits until the limit stops it
+                (new Queue()).get();
+            }, LimitMs);
+            key_inside = PdfLimits::getKey();
+        });
+        assertEq("SANDBOX-TIMEOUT", err, "the limit is reported as the limit");
+        assertEq("key-outside", key_inside, "the key stays until callWithKey() returns");
+        assertEq(NOTHING, PdfLimits::getKey(), "no key after callWithKey()");
+        checkNothingKept("callWithKey() outside the limit", "key-outside");
+    }
+
+    #! a wall time limit that runs out inside callWithKey() after operations with its key ended: the key is given back
+    keyInsideLimitTest() {
+        list<int> pids = ();
+        string err = limitedCall(sub () {
+            PdfLimits::callWithKey("key-inside", sub () {
+                push pids, PdfLimits::run("process-id", {});
+                push pids, PdfLimits::run("process-id", {});
+                # waits until the limit stops it
+                (new Queue()).get();
+            });
+        }, LimitMs * 5);
+        assertEq("SANDBOX-TIMEOUT", err, "the limit is reported as the limit");
+        assertEq(2, (select pids, $1 != getpid()).size(), "both operations ran in children");
+        assertEq(NOTHING, PdfLimits::getKey(), "no key after callWithKey()");
+        checkNothingKept("callWithKey() inside the limit", "key-inside");
+    }
+
+    #! a memory limit of the sandbox that the result of the operation exceeds, after the place was taken and the child
+    #! started: the limit is reported as it is, no child is left, and the place is given back
+    /** The result of a page rendered at the highest resolution (about 130 MiB) is created for the calling code, and so
+        charged to its sandbox; the input is small.  Each limit of @ref MemoryLimits is exceeded at another place.
+    */
+    sandboxMemoryLimitTest() {
+        foreach hash<auto> i in (MemoryLimits.pairIterator()) {
+            int started = PdfLimits::getStartedCount();
+            string err = limitedCall(sub () {
+                PdfLimits::run("render-page", {"data": pdf_data, "page_index": 0, "dpi": PdfLimits::MaxDpi},
+                    "memory-limited");
+            }, NOTHING, i.value);
+            assertEq("SANDBOX-MEMORY-LIMIT", err, i.key + ": the limit is reported as the limit");
+            assertEq(started + 1, PdfLimits::getStartedCount(), i.key + ": the limit was exceeded after the place was "
+                "taken and the child was started");
+            checkNothingKept(i.key, "memory-limited");
+        }
+    }
+
+    #! returns a processor time limit in milliseconds that runs out between the start of the child and the end
+    /** Measures the operation once under a limit that it does not reach, as only calls with a limit are measured, and
+        takes the middle of what is used when the child has started and at the end.
+    */
+    private int cpuLimitAfterStart(hash<auto> request) {
+        SandboxManager sm();
+        sm.setCPUTimeLimit(CpuNoLimitMs);
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse("", "cpu-measured");
+        # returns the time of the only call into the sandbox in microseconds
+        code used = int sub () {
+            return sm.getCallCPUTimes()[0].cpu_time_us;
+        };
+        int started = PdfLimits::getStartedCount();
+        Queue at_start();
+        background sub () {
+            try {
+                bool running = PdfLimits::waitStartedCount(started + 1, MaxShortTime);
+                at_start.push(running ? used() : "no child was started");
+            } catch (hash<ExceptionInfo> ex) {
+                at_start.push(sprintf("%s: %s", ex.err, ex.desc));
+            }
+        }();
+        int at_end;
+        SandboxManager::callGoverned(sub () {
+            PdfLimits::run("render-page", request, "cpu-measured");
+            at_end = used();
+        }, p);
+        auto first = at_start.get(MaxShortTime);
+        assertEq(Type::Int, first.type(), sprintf("the time at the start of the child: %y", first));
+        int limit = (first + at_end) / 2000;
+        # room on both sides for a host that is a little faster or slower in the next run
+        assertGt(first / 1000 + CpuRoomMs, limit, sprintf("used at the start: %d us, at the end: %d us", first,
+            at_end));
+        return limit;
+    }
+
+    #! a processor time limit that runs out after the operation has its place and has started its child: the limit is
+    #! reported as it is, no child is left, and the place is given back
+    /** The calling code spends processor time on its own work only, not while it waits for the child: here receiving
+        the result of a page rendered at the highest resolution (about 130 MiB).  cpuLimitAfterStart() measures on this
+        host how much of it is used before and after the start of the child.  The count of started children proves that
+        the limit ran out after the place was taken and the child was started: a limit that runs out earlier makes the
+        row red, not green.
+    */
+    cpuLimitTest() {
+        hash<auto> request = {"data": pdf_data, "page_index": 0, "dpi": PdfLimits::MaxDpi};
+        hash<auto> page = PdfLimits::run("render-page", request, "cpu-warm-up");
+        # a letter page at 600 dpi
+        assertEq((5100, 6600), (page.width, page.height), "the page renders without a limit");
+        int limit = cpuLimitAfterStart(request);
+        int started = PdfLimits::getStartedCount();
+        SandboxManager sm();
+        sm.setCPUTimeLimit(limit);
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse("", "cpu-limited");
+        string err;
+        try {
+            SandboxManager::callGoverned(sub () {
+                PdfLimits::run("render-page", request, "cpu-limited");
+            }, p);
+            err = "done";
+        } catch (hash<ExceptionInfo> ex) {
+            err = ex.err + (ex.arg.reason ? ": " + ex.arg.reason : "");
+        }
+        assertEq("SANDBOX-TIMEOUT", err, "the limit is reported as the limit");
+        assertEq(started + 1, PdfLimits::getStartedCount(), sprintf("the limit of %d ms ran out after the place "
+            "was taken and the child was started", limit));
+        assertEq((), children(getpid()), "no child is left");
+        assertFalse(PdfLimits::waitForOperations(1, 0), "no operation holds a place");
+        date start = now_us();
+        assertEq(2, (new PdfDocumentInfoDataProvider()).doRequest({"data": pdf_data}).page_count, "a normal action");
+        assertNeq(getpid(), PdfLimits::run("process-id", {}, "cpu-limited"), "the key of the limited operation");
+        assertLt(PdfLimits::MaxWait, now_us() - start, "without a wait for a place or a key");
+    }
+
+    #! empty data are not given when the request has a location; without one, the request is refused as before
+    emptyDataTest() {
+        string file = tmp + "/empty-data.pdf";
+        writeData(file, pdf_data);
+        on_exit unlink(file);
+        hash<string, hash<auto>> actions = {
+            "render-page": {"provider": new PdfRenderPageDataProvider(), "request": {"page_index": 0},
+                "field": "data"},
+            "extract-text": {"provider": new PdfExtractTextDataProvider(), "request": {"page_index": 0},
+                "field": "text"},
+            "get-encryption-info": {"provider": new PdfGetEncryptionInfoDataProvider(), "request": {},
+                "field": "encrypted"},
+        };
+        foreach hash<auto> a in (actions.pairIterator()) {
+            hash<auto> rv = a.value.provider.doRequest(a.value.request + {"data": binary(),
+                "location": "file://" + file});
+            assertTrue(exists rv{a.value.field}, a.key + ": the location is used");
+            if (a.key == "extract-text") {
+                assertRegex("first page", rv.text, a.key + ": the location's document");
+            }
+            assertThrows("REQUIRED-FIELD-GROUP-ERROR", \a.value.provider.doRequest(),
+                (a.value.request + {"data": binary()},), a.key + ": empty data alone");
+        }
+    }
+
+    #! a missing input file is reported as a file that cannot be read
+    missingFileTest() {
+        string file = tmp + "/missing-" + get_random_string(8) + ".pdf";
+        try {
+            PdfActionBase::readInputFile(file);
+            fail("a missing file is read");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("PDF-ERROR", ex.err);
+            assertRegex("^cannot read PDF file .*: " + strerror(ENOENT) + "$", ex.desc);
+        }
+        assertThrows("PDF-ERROR", "cannot read PDF file .*: " + strerror(ENOENT),
+            \(new PdfDocumentInfoDataProvider()).doRequest(), ({"input_path": file},), "the action");
+    }
+
+    #! the names of a form's fields are not fields of the request: a field named as a file field is filled
+    formFieldNameTest() {
+        list<hash<auto>> fields = ();
+        foreach string name in (("image_path", "output_path", "location")) {
+            push fields, {"name": name, "type": "text", "page": 0, "x": 50.0, "y": 50.0 + 30.0 * $#,
+                "width": 200.0, "height": 20.0};
+        }
+        binary form = (new PdfCreateFormFieldDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "fields": fields}).data;
+        hash<auto> data = {"image_path": "first", "output_path": "second", "location": "third"};
+        hash<auto> rv = (new PdfFillFormDataProvider()).doRequest({"data": form, "return_data": True,
+            "form_data": data});
+        assertEq(3, rv.fields_filled, "the fields are filled");
+        hash<auto> got = (new PdfGetFormDataDataProvider()).doRequest({"data": rv.data}).data;
+        assertEq(data, got{keys data}, "the values of the fields");
+
+        # also for code that may not use files
+        Program np(PO_NEW_STYLE | PO_NO_FILESYSTEM);
+        np.parse("%requires PdfDataProvider\n"
+            "auto sub fill(binary d, hash<auto> f) { return (new PdfDataProvider::PdfFillFormDataProvider())"
+            ".doRequest({\"data\": d, \"return_data\": True, \"form_data\": f}).fields_filled; }\n", "fill");
+        assertEq(3, np.callFunction("fill", form, data), "restricted code fills the fields");
+    }
+
+    #! documents given as data and as a location, special files, and the certificate and key files of a signature
+    inputFilesTest() {
+        # the actions that render and read documents take data before a location, as before
+        string missing = "file://" + tmp + "/missing-" + get_random_string() + ".pdf";
+        assertRegex("second page", (new PdfExtractTextDataProvider()).doRequest({"data": pdf_data,
+            "location": missing, "page_index": 1}).text, "extract-text takes the data");
+        assertGt(0, (new PdfRenderPageDataProvider()).doRequest({"data": pdf_data, "location": missing,
+            "page_index": 0, "dpi": 36}).width, "render-page takes the data");
+        assertFalse((new PdfGetEncryptionInfoDataProvider()).doRequest({"data": pdf_data, "location": missing})
+            .encrypted, "get-encryption-info takes the data");
+
+        # a FIFO or a device is refused at once, not read as empty or waited for
+        string fifo = tmp + "/input.fifo";
+        assertEq(0, mkfifo(fifo), "mkfifo");
+        # a writer that opens the FIFO and closes it at once, again and again: whatever opens it for reading gets
+        # its end at once instead of blocking; at the end a reader that does not wait releases the writer
+        Counter writer_done(1);
+        bool done;
+        background sub () {
+            on_exit writer_done.dec();
+            while (!done) {
+                File w();
+                w.open2(fifo, O_WRONLY);
+                w.close();
+            }
+        }();
+        on_exit {
+            done = True;
+            File r();
+            r.open2(fifo, O_RDONLY | O_NONBLOCK);
+            writer_done.waitForZero();
+            r.close();
+            unlink(fifo);
+        }
+        foreach string path in ((fifo, "/dev/zero")) {
+            date start = now_us();
+            assertThrows("PDF-ERROR", "not a regular file", \(new PdfDocumentInfoDataProvider()).doRequest(),
+                {"input_path": path});
+            assertLt(MaxShortTime, now_us() - start, "refused at once: " + path);
+        }
+
+        # the certificate and key files of a signature are read with the same rules
+        string big = tmp + "/big-certificate.pem";
+        {
+            File f();
+            f.open2(big, O_CREAT | O_WRONLY | O_TRUNC);
+            f.setPos(PdfLimits::MaxInput);
+            f.write("x");
+            f.close();
+        }
+        string input = tmp + "/sign-input.pdf";
+        writeData(input, pdf_data);
+        foreach hash<auto> c in ((
+                {"certificate_path": big, "private_key_path": input, "err": PdfLimits::Error},
+                {"certificate_path": input, "private_key_path": big, "err": PdfLimits::Error},
+                {"certificate_path": fifo, "private_key_path": input, "err": "PDF-ERROR",
+                    "desc": "not a regular file"},
+                {"certificate_path": input, "private_key_path": fifo, "err": "PDF-ERROR",
+                    "desc": "not a regular file"},
+            )) {
+            date start = now_us();
+            try {
+                (new PdfSignDataProvider()).doRequest({"input_path": input, "output_path": tmp + "/signed.pdf",
+                    "field_name": "sig"} + c{"certificate_path", "private_key_path"});
+                assertTrue(False, sprintf("sign with %y is refused", c));
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq(c.err, ex.err, sprintf("%y: %s", c{"certificate_path", "private_key_path"}, ex.desc));
+                if (c.desc) {
+                    assertRegex(c.desc, ex.desc, "refused as a special file");
+                }
+            }
+            assertLt(MaxShortTime, now_us() - start, "refused at once");
+        }
+        unlink(big);
+    }
+
+    #! the child ends with the calling process; the result is limited
+    /** A cancelled operation ends at its deadline (PdfLimitsTime.qtest), as the timed Process::wait() of module-process
+        is not a cancellation point yet.
+    */
+    childEndTest() {
+        binary slow = PdfLimitsTestDocs::pathDocument(8 * 1024 * 1024, 512);
+
+        # the end of the calling process ends the child
+        hash<auto> cmd = PdfLimits::getChildCommand();
+        Process parent(cmd.qore, ("-l", "PdfDataProvider", "-e", "binary d = stdin.readBinary(-1); "
+            "background sub () { try { PdfDataProvider::PdfLimits::extractText(d); } "
+            "catch (hash<ExceptionInfo> ex) {} }(); "
+            "if (PdfDataProvider::PdfLimits::waitStartedCount(1, 60s)) { stdout.print(\"started\\n\"); "
+            "stdout.sync(); } Counter c(1); c.waitForZero();"), cmd.options - "limits" + {
+                "stdin": new BinaryInputStream(slow)});
+        on_exit if (parent.running()) {
+            parent.terminate();
+            parent.wait();
+        }
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = parent.readStdout(64, 60s);
+            if (!s) {
+                break;
+            }
+            line += s;
+        }
+        assertEq("started\n", line, "the calling process started its child");
+        list<int> kids = children(parent.id());
+        assertEq(1, kids.size(), "the calling process has one child");
+        parent.terminate();
+        parent.wait();
+        assertTrue(processEnding(kids[0]), "the child ends with the calling process");
+
+        # the result is kept up to its limit, and nothing of a larger one
+        PdfLimitsOutputStream out(10);
+        out.write(<0102030405>);
+        out.write(<0607080910>);
+        assertFalse(out.exceeded(), "a result at the limit");
+        assertEq(<01020304050607080910>, out.getData());
+        out = new PdfLimitsOutputStream(10);
+        out.write(<0102030405>);
+        out.write(<060708091011>);
+        assertTrue(out.exceeded(), "a result over the limit");
+        out.write(<01>);
+        assertNothing(out.getData(), "nothing of a result over the limit is kept");
+    }
+
+    #! an editing action with overwrite writes the input file and returns the document, as before
+    overwriteTest() {
+        string file = tmp + "/overwrite.pdf";
+        writeData(file, pdf_data);
+        hash<auto> rv = (new PdfAddTextDataProvider()).doRequest({"input_path": file, "overwrite": True,
+            "text": {"text": "overwritten"}});
+        assertEq(file, rv.output_path);
+        binary written = ReadOnlyFile::readBinaryFile(file);
+        assertNeq(pdf_data, written, "the input file is replaced");
+        assertEq(written, rv.data, "overwrite without return_data returns the document");
+        assertEq(written.size(), rv.size);
+        # with return_data False, it is not returned
+        rv = (new PdfAddTextDataProvider()).doRequest({"input_path": file, "overwrite": True, "return_data": False,
+            "text": {"text": "again"}});
+        assertFalse(exists rv.data);
+        # with an output path, it is not returned either
+        rv = (new PdfAddTextDataProvider()).doRequest({"input_path": file, "output_path": tmp + "/overwrite-out.pdf",
+            "text": {"text": "out"}});
+        assertFalse(exists rv.data);
+        assertTrue(is_file(tmp + "/overwrite-out.pdf"));
+
+        # every editing action with overwrite alone replaces its input file and returns the new document, as before
+        # the limits
+        hash<auto> field = {"name": "f", "type": "text", "page": 0, "x": 10.0, "y": 10.0, "width": 100.0,
+            "height": 20.0};
+        binary form_data = (new PdfCreateFormFieldDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "field": field}).data;
+        binary encrypted = (new PdfEncryptDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "owner_password": "owner", "user_password": "user"}).data;
+        list<list<auto>> actions = (
+            ("add-text", new PdfAddTextDataProvider(), pdf_data, {"text": {"text": "x"}}),
+            ("add-image", new PdfAddImageDataProvider(), pdf_data, {"image": {"image_data": Png}}),
+            ("add-watermark", new PdfAddWatermarkDataProvider(), pdf_data, {"watermark": {"type": "text",
+                "text": "x"}}),
+            ("add-signature-field", new PdfAddSignatureFieldDataProvider(), pdf_data, {"signature": {"label": "x"}}),
+            ("create-form-field", new PdfCreateFormFieldDataProvider(), pdf_data, {"field": field}),
+            ("create-signature-field", new PdfCreateDigitalSignatureFieldDataProvider(), pdf_data, {"field": {
+                "name": "s", "page": 0, "x": 10.0, "y": 40.0, "width": 50.0, "height": 20.0}}),
+            ("fill-form", new PdfFillFormDataProvider(), form_data, {"form_data": {"f": "filled"}}),
+            ("encrypt", new PdfEncryptDataProvider(), pdf_data, {"owner_password": "owner"}),
+            ("decrypt", new PdfDecryptDataProvider(), encrypted, {"password": "owner"}),
+        );
+        foreach list<auto> a in (actions) {
+            string path = sprintf("%s/overwrite-%s.pdf", tmp, a[0]);
+            writeData(path, a[2]);
+            rv = a[1].doRequest({"input_path": path, "overwrite": True} + a[3]);
+            binary out = ReadOnlyFile::readBinaryFile(path);
+            assertNeq(a[2], out, a[0] + ": the input file is replaced");
+            assertEq(out, rv.data, a[0] + ": overwrite alone returns the document");
+            assertEq(path, rv.output_path, a[0]);
+            # with return_data False, nothing is returned
+            writeData(path, a[2]);
+            rv = a[1].doRequest({"input_path": path, "overwrite": True, "return_data": False} + a[3]);
+            assertFalse(exists rv.data, a[0] + ": return_data False");
+            assertNeq(a[2], ReadOnlyFile::readBinaryFile(path), a[0] + ": replaced with return_data False");
+        }
+    }
+
+    #! returns the processor time of this process in seconds
+    private static float processorSeconds() {
+        string stat = ReadOnlyFile::readTextFile("/proc/self/stat");
+        # the fields after the command in parentheses: utime and stime are the 12th and 13th
+        list<string> f = stat.substr(stat.rfind(")") + 2).split(" ");
+        return (f[11].toInt() + f[12].toInt()) / 100.0;
+    }
+
+    #! returns the process IDs of the children of a process
+    private static list<int> children(int pid) {
+        list<int> rv = ();
+        Dir d();
+        d.chdir("/proc");
+        foreach string n in (d.listDirs("^[0-9]+$")) {
+            try {
+                string stat = ReadOnlyFile::readTextFile("/proc/" + n + "/stat");
+                list<string> f = stat.substr(stat.rfind(")") + 2).split(" ");
+                if (f[1].toInt() == pid) {
+                    push rv, n.toInt();
+                }
+            } catch (hash<ExceptionInfo> ex) {
+                # the process ended meanwhile
+            }
+        }
+        return rv;
+    }
+
+    #! returns True if a process ended or is ending: SIGKILL pending, exiting, a zombie, or gone
+    /** A SIGKILL is put in the pending signals of every thread of the process when it is sent; a thread that took it
+        is exiting (\c PF_EXITING in the flags of its \c stat) until it is a zombie, which can take a while (its memory
+        is freed first).  Every thread is looked at.
+    */
+    private static bool processEnding(int pid) {
+        list<string> tasks;
+        try {
+            Dir d();
+            d.chdir(sprintf("/proc/%d/task", pid));
+            tasks = d.listDirs("^[0-9]+$");
+        } catch (hash<ExceptionInfo> ex) {
+            return True;
+        }
+        if (!tasks) {
+            return True;
+        }
+        foreach string tid in (tasks) {
+            string dir = sprintf("/proc/%d/task/%s", pid, tid);
+            string stat;
+            string status;
+            try {
+                stat = ReadOnlyFile::readTextFile(dir + "/stat");
+                status = ReadOnlyFile::readTextFile(dir + "/status");
+            } catch (hash<ExceptionInfo> ex) {
+                # the thread ended meanwhile
+                continue;
+            }
+            # after the command in parentheses: the state is the 1st field, the flags the 7th
+            list<string> f = stat.substr(stat.rfind(")") + 2).split(" ");
+            if (inlist(f[0], ("Z", "X", "x")) || (f[6].toInt() & 0x4)) {
+                continue;
+            }
+            *string mask = (status =~ x/\nSigPnd:\s+([0-9a-f]+)/)[0];
+            *string shared = (status =~ x/\nShdPnd:\s+([0-9a-f]+)/)[0];
+            # SIGKILL is signal 9: bit 8
+            if ((mask && (mask.substr(-3).toInt(16) & 0x100)) || (shared && (shared.substr(-3).toInt(16) & 0x100))) {
+                continue;
+            }
+            return False;
+        }
+        return True;
+    }
+
+    #! writes data to a file
+    private static writeData(string path, binary data) {
+        File f();
+        f.open2(path, O_CREAT | O_WRONLY | O_TRUNC);
+        f.write(data);
+        f.close();
+    }
+
+    #! the child gives the results that the operation gives in this process
+    parityTest() {
+        list<hash<auto>> expected = ();
+        for (int i = 0; i < (new PdfDocument(pdf_data)).pageCount(); ++i) {
+            push expected, {"page": i + 1, "text": PdfRenderer::extractTextFromData(pdf_data, i)};
+        }
+        assertEq(expected, PdfLimits::extractText(pdf_data));
+
+        PdfEditor form(pdf_data);
+        form.createFormField("name", "text", 0, 10.0, 40.0, 100.0, 15.0);
+        form.setFormFieldValue("name", "x");
+        binary form_data = form.saveToMemory();
+
+        list<auto> cases = (
+            ("document-info", new PdfDocumentInfoDataProvider(), {"data": form_data},
+                \PdfDocumentInfoDataProvider::compute()),
+            ("extract-text", new PdfExtractTextDataProvider(), {"data": pdf_data, "page_index": 1},
+                \PdfExtractTextDataProvider::compute()),
+            ("list-form-fields", new PdfListFormFieldsDataProvider(), {"data": form_data},
+                \PdfListFormFieldsDataProvider::compute()),
+            ("get-form-data", new PdfGetFormDataDataProvider(), {"data": form_data},
+                \PdfGetFormDataDataProvider::compute()),
+            ("get-encryption-info", new PdfGetEncryptionInfoDataProvider(), {"data": pdf_data},
+                \PdfGetEncryptionInfoDataProvider::compute()),
+            ("list-signatures", new PdfListSignaturesDataProvider(), {"data": pdf_data},
+                \PdfListSignaturesDataProvider::compute()),
+        );
+        foreach list<auto> c in (cases) {
+            hash<auto> rv = c[1].doRequest(c[2]);
+            auto direct = c[3](c[2]);
+            switch (c[0]) {
+                case "document-info":
+                    assertEq(direct.page_count, rv.page_count, c[0]);
+                    assertEq(direct.metadata, rv.metadata, c[0]);
+                    break;
+                case "extract-text":
+                    assertEq(direct, rv.text, c[0]);
+                    break;
+                case "list-form-fields":
+                    assertEq(direct, rv.fields, c[0]);
+                    assertEq(1, rv.field_count, c[0]);
+                    break;
+                case "get-form-data":
+                    assertEq(direct, rv.data, c[0]);
+                    assertEq("x", rv.data.name, c[0]);
+                    break;
+                case "get-encryption-info":
+                    assertEq(direct, rv, c[0]);
+                    break;
+                case "list-signatures":
+                    assertEq(direct, rv.signatures, c[0]);
+                    break;
+            }
+        }
+
+        if (PdfRenderer::isAvailable()) {
+            hash<auto> rv = (new PdfRenderPageDataProvider()).doRequest({"data": pdf_data, "page_index": 0,
+                "dpi": 72});
+            hash<auto> direct = PdfRenderer::renderPageFromData(pdf_data, 0, 72);
+            assertEq(direct.data, rv.data, "render-page");
+            assertEq(direct.width, rv.width, "render-page");
+        }
+
+        # an edited document is the same document
+        hash<auto> rv = (new PdfRotatePagesDataProvider()).doRequest({"data": pdf_data, "pages": (0,),
+            "degrees": 90, "return_data": True});
+        assertEq(2, (new PdfDocument(rv.data)).pageCount(), "rotate");
+        assertEq(2, rv.page_count, "rotate");
+        rv = (new PdfAddTextDataProvider()).doRequest({"data": pdf_data, "return_data": True,
+            "text": {"text": "added text"}});
+        assertRegex("added text", PdfRenderer::extractTextFromData(rv.data, 0), "add-text");
+    }
+
+    #! the page and text limits of the text of a document
+    textLimitsTest() {
+        PdfWriter writer();
+        for (int i = 0; i <= PdfLimits::MaxPages; ++i) {
+            writer.addBlankPage();
+        }
+        checkLimit(PdfLimits::ReasonTooLarge, \PdfLimits::extractText(), writer.saveToMemory());
+
+        # a document with the most pages
+        writer = new PdfWriter();
+        for (int i = 0; i < PdfLimits::MaxPages; ++i) {
+            writer.addBlankPage();
+        }
+        assertEq(PdfLimits::MaxPages, PdfLimits::extractText(writer.saveToMemory()).size(),
+            "a document with the most pages");
+
+        # pages that share a stream with more text than the limit together (with the line breaks)
+        int per_page = 512 * 1024;
+        checkLimit(PdfLimits::ReasonTooLarge, \PdfLimits::extractText(), PdfLimitsTestDocs::textDocument(per_page,
+            22));
+        # fewer pages are less than the limit
+        list<hash<auto>> text = PdfLimits::extractText(PdfLimitsTestDocs::textDocument(per_page, 18));
+        assertEq(18, text.size());
+        assertGt(per_page - 1, text[0].text.size());
+        assertLt(PdfLimits::MaxText, foldl $1 + $2, (map $1.text.size(), text));
+    }
+
+    #! the resolution and bitmap limits of a rendered page
+    renderLimitsTest() {
+        if (!PdfRenderer::isAvailable()) {
+            testSkip("PDFium is not available");
+        }
+        AbstractDataProvider dp = new PdfRenderPageDataProvider();
+        checkLimit(PdfLimits::ReasonTooLarge, \dp.doRequest(), {"data": pdf_data, "page_index": 0,
+            "dpi": PdfLimits::MaxDpi + 1});
+        # the highest resolution of a letter page is less than the bitmap limit
+        hash<auto> rv = dp.doRequest({"data": pdf_data, "page_index": 0, "dpi": PdfLimits::MaxDpi});
+        assertEq(5100, rv.width);
+
+        # a large page at a low resolution
+        binary big = PdfLimitsTestDocs::pathDocument(1024, 1, 5000);
+        checkLimit(PdfLimits::ReasonTooLarge, \dp.doRequest(), {"data": big, "page_index": 0, "dpi": 150});
+        rv = dp.doRequest({"data": big, "page_index": 0, "dpi": 72});
+        assertEq(5000, rv.width);
+
+        # the bitmap limit of the renderer itself
+        checkLimit(PdfLimits::ReasonTooLarge, \PdfRenderer::renderPageFromData(), pdf_data, 0, 72, 612 * 792 - 1);
+        assertEq(612, PdfRenderer::renderPageFromData(pdf_data, 0, 72, 612 * 792).width);
+        assertEq(612, PdfRenderer::renderPageFromData(pdf_data, 0, 72, 0).width, "0: no limit");
+    }
+
+    #! a document that needs more memory than the limit is refused, before the time limit
+    memoryLimitTest() {
+        if (PlatformOS != "Linux") {
+            testSkip("RLIMIT_DATA is enforced on Linux");
+        }
+        binary doc = PdfLimitsTestDocs::pathDocument(64 * 1024 * 1024, 64);
+        date start = now_us();
+        checkLimit(PdfLimits::ReasonTooLarge, \PdfLimits::extractText(), doc);
+        assertLt(seconds(PdfLimits::MaxSeconds), now_us() - start, "refused before the time limit");
+        # the process can do the next operation
+        assertEq(2, PdfLimits::extractText(pdf_data).size());
+    }
+
+    #! the key of an outer call holds; another one is refused
+    keyTest() {
+        assertNothing(PdfLimits::getKey());
+        assertEq("a", PdfLimits::callWithKey("a", \PdfLimits::getKey()));
+        assertThrows("PERMISSION-DENIED", "another key", \PdfLimits::callWithKey(), ("a", auto sub () {
+            return PdfLimits::callWithKey("b", \PdfLimits::getKey());
+        }), "an inner call cannot give itself another key");
+        assertEq("a", PdfLimits::callWithKey("a", auto sub () {
+            return PdfLimits::callWithKey("a", \PdfLimits::getKey());
+        }), "an inner call can give the same key");
+        assertNothing(PdfLimits::getKey(), "the key ends with the call");
+        # code inside callWithKey() cannot give its operations another key: refused at once, in two threads at once;
+        # the same key, or none, is the outer key
+        Queue inner();
+        code other_key = sub (string call) {
+            try {
+                if (call == "run") {
+                    PdfLimits::callWithKey("a", \PdfLimits::run(), "text", {"data": pdf_data}, "c");
+                } else {
+                    PdfLimits::callWithKey("a", \PdfLimits::extractText(), pdf_data, "c");
+                }
+                inner.push({"call": call, "result": "done"});
+            } catch (hash<ExceptionInfo> ex) {
+                inner.push({"call": call, "err": ex.err});
+            }
+        };
+        int started = PdfLimits::getStartedCount();
+        background other_key("run");
+        background other_key("extractText");
+        foreach hash<auto> r in ((inner.get(), inner.get())) {
+            assertEq("PERMISSION-DENIED", r.err, "another key inside callWithKey() is refused: " + r.call);
+        }
+        assertEq(started, PdfLimits::getStartedCount(), "no child process for a refused key");
+        assertEq(2, PdfLimits::callWithKey("a", \PdfLimits::extractText(), pdf_data, "a").size(), "the same key");
+        assertEq(2, PdfLimits::callWithKey("a", \PdfLimits::run(), "text", {"data": pdf_data}).size(), "no key");
+
+        # an empty or "0" key is a key as well
+        foreach string key in (("", "0")) {
+            assertThrows("PERMISSION-DENIED", "another key", \PdfLimits::callWithKey(), (key, auto sub () {
+                return PdfLimits::callWithKey("b", \PdfLimits::getKey());
+            }), sprintf("an inner call cannot replace the key %y", key));
+            assertThrows("PERMISSION-DENIED", "another key", \PdfLimits::callWithKey(), (key,
+                \PdfLimits::extractText(), pdf_data, "b"), sprintf("an operation cannot replace the key %y", key));
+        }
+        assertEq(3, PdfLimits::callWithKey("a", int sub (int x, int y) { return x + y; }, 1, 2), "arguments");
+        # the key ends also when the code throws
+        assertThrows("X", \PdfLimits::callWithKey(), ("a", sub () { throw "X"; }));
+        assertNothing(PdfLimits::getKey());
+        # an operation with a key
+        assertEq(2, PdfLimits::callWithKey("a", \PdfLimits::extractText(), pdf_data).size());
+        # another thread has its own key
+        Queue q();
+        PdfLimits::callWithKey("a", sub () {
+            background sub () { q.push(PdfLimits::getKey()); }();
+            q.push(PdfLimits::getKey());
+        });
+        list<auto> thread_keys = (q.get(), q.get());
+        assertTrue(inlist("a", thread_keys));
+        assertTrue(inlist(NOTHING, thread_keys));
+    }
+
+    #! the operations of the child and their errors
+    operationTest() {
+        assertThrows("PDF-ERROR", "unknown PDF operation", \PdfLimits::run(), ("no-such-operation", {}));
+        # a request given to run() as plain hashes gets the types of the operation's request
+        hash<auto> req = {};
+        req.data = pdf_data;
+        req.metadata = {"title": "typed title"};
+        binary out = PdfLimits::run("set-metadata", req).data;
+        assertEq("typed title", PdfDocumentInfoDataProvider::compute({"data": out}).metadata.title,
+            "set-metadata with a plain hash");
+        req = {};
+        req.page_count = 1;
+        req.metadata = {"title": "created"};
+        req.font_options = {"embed": True};
+        out = PdfLimits::run("create-document", req).data;
+        assertEq("created", PdfDocumentInfoDataProvider::compute({"data": out}).metadata.title,
+            "create-document with plain hashes");
+        req = {};
+        req.data = pdf_data;
+        req.text = {"text": "plain"};
+        req.font_options = {"embed": True};
+        assertRegex("plain", PdfRenderer::extractTextFromData(PdfLimits::run("add-text", req).data, 0),
+            "add-text with plain hashes");
+        # an error of the operation is the error of the call, with its argument
+        assertThrows("PDF-ERROR", \PdfLimits::extractText(), binary("not a PDF"));
+        PdfEditor form(pdf_data);
+        form.createFormField("shipment", "text", 0, 10.0, 40.0, 100.0, 15.0);
+        try {
+            (new PdfFillFormDataProvider()).doRequest({"data": form.saveToMemory(), "return_data": True,
+                "required_fields": ("shipment",), "form_data": {}});
+            assertTrue(False, "a missing required field is refused");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("PDF-FORM-VALIDATION-ERROR", ex.err);
+            assertEq("missing_value", ex.arg.field_outcomes.shipment.status, "the argument of the error");
+        }
+        # a missing input file is a PDF error
+        assertThrows("PDF-ERROR", "cannot read PDF file", \(new PdfDocumentInfoDataProvider()).doRequest(),
+            {"input_path": tmp + "/missing.pdf"});
+        # the operations run in a child process of their own
+        assertFalse(PdfLimits::inChild());
+        int pid = PdfLimits::run("process-id", {});
+        assertNeq(getpid(), pid, "the operation runs in another process");
+        assertNeq(pid, PdfLimits::run("process-id", {}), "each operation has a child process of its own");
+    }
+
+    #! the document operations on data that the child uses
+    dataTest() {
+        PdfDocument merged = PdfDocument::mergeData((pdf_data, pdf_data));
+        assertEq(4, merged.pageCount());
+        assertThrows("PDF-ERROR", \PdfDocument::mergeData(), (cast<list<binary>>(()),));
+        assertThrows("PDF-ERROR", \PdfDocument::mergeData(), ((pdf_data, binary("not a PDF")),));
+
+        list<binary> pages = (new PdfDocument(merged.toData())).splitToData();
+        assertEq(4, pages.size());
+        assertEq(1, (new PdfDocument(pages[0])).pageCount());
+        if (PdfRenderer::isAvailable()) {
+            assertEq("first page", trim(PdfRenderer::extractTextFromData(pages[2], 0)));
+        }
+
+        # split and merge actions write the files of the calling process
+        string dir = tmp + "/split";
+        mkdir(dir);
+        hash<auto> rv = (new PdfSplitDocumentDataProvider()).doRequest({"data": merged.toData(), "output_dir": dir,
+            "prefix": "p"});
+        assertEq((dir + "/p1.pdf", dir + "/p2.pdf", dir + "/p3.pdf", dir + "/p4.pdf"), rv.outputs);
+        rv = (new PdfMergeDocumentDataProvider()).doRequest({"inputs": rv.outputs, "output_path": tmp + "/m.pdf"});
+        assertEq(4, rv.page_count);
+        assertEq(4, (new PdfDocument(tmp + "/m.pdf")).pageCount());
+    }
+
+    #! a font given as data, also one that is not a font
+    fontDataTest() {
+        PdfEditor editor(pdf_data);
+        assertThrows("PDF-ERROR", "failed to load font", \editor.drawText(), (0, "x", 10.0, 10.0,
+            <PdfTextStyle>{"font": <PdfFontSpec>{"font_data": binary("not a font")}}));
+        AbstractDataProvider dp = new PdfAddTextDataProvider();
+        assertThrows("PDF-ERROR", \dp.doRequest(), {"data": pdf_data, "return_data": True,
+            "text": {"text": "x", "style": {"font": {"font_data": binary("not a font")}}}});
+        # the DejaVu font where Debian and Ubuntu, Alpine, and Arch or Fedora install it
+        *string font = (select ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"), is_file($1))[0];
+        if (!font) {
+            testSkip("no TrueType font found");
+        }
+        hash<auto> rv = dp.doRequest({"data": pdf_data, "return_data": True,
+            "text": {"text": "font as data", "style": {"font": {"font_data": ReadOnlyFile::readBinaryFile(font)}}}});
+        assertTrue(rv.success);
+        # a font file is read by the calling process and given to the child as data
+        rv = dp.doRequest({"data": pdf_data, "return_data": True,
+            "text": {"text": "font as path", "style": {"font": {"font_path": font}}}});
+        assertTrue(rv.success);
+        if (PdfRenderer::isAvailable()) {
+            assertRegex("font as path", PdfRenderer::extractTextFromData(rv.data, 0));
+        }
+    }
+
+    #! checks that a call is refused with the given reason
+    private checkLimit(string reason, code call, ...) {
+        try {
+            call_function_args(call, argv);
+            assertTrue(False, "refused: " + reason);
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq(PdfLimits::Error, ex.err, ex.desc);
+            assertEq(reason, ex.arg.reason, ex.desc);
+        }
+    }
+
+    #! checks that an operation is refused with a limit and a description that matches a pattern
+    private checkLimitDesc(string desc_pattern, string reason, code call, ...) {
+        try {
+            call_function_args(call, argv);
+            assertTrue(False, "refused: " + reason);
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq(PdfLimits::Error, ex.err, ex.desc);
+            assertEq(reason, ex.arg.reason, ex.desc);
+            assertRegex(desc_pattern, ex.desc);
+        }
+    }
+
+    #! reads the standard output of an ended process
+    private static binary readAll(Process p) {
+        binary rv = binary();
+        while (*binary b = p.readStdoutBinary(1048576, 0)) {
+            rv += b;
+        }
+        return rv;
+    }
+}

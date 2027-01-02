@@ -175,6 +175,33 @@ public class PdfFillFormDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("fill-form", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeEditorOutputResponse(data, request);
+        }
+        return cast<hash<PdfFillFormResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfFillFormDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
+
         # Validate required fields
         if (!request.required_fields && (!request.form_data || !request.form_data.size())) {
             throw "PDF-ERROR", "form_data is required and must contain at least one field";
@@ -213,7 +240,7 @@ public class PdfFillFormDataProvider inherits AbstractDataProvider {
         }
 
         # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
+        hash<auto> output = {"data": editor.saveToMemory()};
 
         hash<PdfFillFormResponse> response();
         response.success = True;

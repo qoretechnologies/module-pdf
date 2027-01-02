@@ -91,17 +91,24 @@ public class PdfListFormFieldsDataProvider inherits AbstractDataProvider {
         @debug("listing form fields: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        PdfEditor editor = PdfActionBase::loadEditor(request);
-        list<hash<auto>> fields = editor.getFormFields();
+        # the document is decoded in a child process with limits (see PdfLimits)
+        list<hash<auto>> fields = PdfActionBase::runLimited("list-form-fields", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
         hash<PdfListFormFieldsResponse> response();
         response.success = True;
         response.fields = fields;
         response.field_count = fields.size();
 
-        @debug("form fields found: count=%d", response.field_count);
+        @debug("form fields listed: count=%d", response.field_count);
 
         return response;
+    }
+
+    #! Returns the form fields of a document given as data; runs in the child process (see PdfLimits)
+    static list<hash<auto>> compute(hash<auto> request) {
+        return PdfActionBase::loadEditor(request).getFormFields();
     }
 }
 }

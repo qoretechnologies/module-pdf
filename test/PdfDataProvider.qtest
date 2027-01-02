@@ -1760,8 +1760,9 @@ class PdfTestLocation inherits AbstractFileLocationHandler {
     private Qore::StreamReader getStreamReaderImpl(string scheme, string location, *hash<auto> opts) {
         throw "UNUSED", location;
     }
+    # the actions read their input locations as streams, to stop at the input limit
     private Qore::InputStream getBinaryStreamImpl(string scheme, string location, *hash<auto> opts) {
-        throw "UNUSED", location;
+        return new BinaryInputStream(contents ?? binary());
     }
     private OutputStreamWrapper getOutputStreamImpl(string scheme, string location, *hash<auto> opts) {
         throw "UNUSED", location;

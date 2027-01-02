@@ -1,0 +1,227 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+/*
+    Qore PdfDataProvider limits test: the time limit and the places of the operations
+    Copyright (C) 2026 Qore Technologies, s.r.o.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+*/
+
+%modern
+
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+%prepend-module-path "${SCRIPT_DIR}"
+
+%requires QUnit
+%requires pdf
+%requires PdfDataProvider
+%requires PdfLimitsTestDocs
+%requires Util
+
+%exec-class PdfLimitsTimeTest
+
+/** Two cases of about a minute each: the slow operations of the places run to the time limit while the other
+    operations wait, and a child that reads no input is ended at the time limit.
+*/
+class PdfLimitsTimeTest inherits QUnit::Test {
+    private {
+        binary pdf_data;
+        #! a document whose pages take longer than the time limit together, with little memory
+        binary slow;
+    }
+
+    constructor() : QUnit::Test("PdfLimitsTime", "1.0", \ARGV) {
+        PdfWriter writer();
+        writer.addTextPage("page");
+        pdf_data = writer.saveToMemory();
+        slow = PdfLimitsTestDocs::pathDocument(8 * 1024 * 1024, 512);
+        addTestCase("time limit and places", \timeTest());
+        addTestCase("a child that reads no input ends at the time limit", \stoppedChildTest());
+        set_return_value(main());
+    }
+
+    timeTest() {
+        Queue results();
+        code slow_op = sub (string key) {
+            date start = now_us();
+            try {
+                PdfLimits::extractText(slow, key);
+                results.push({"key": key, "result": "done"});
+            } catch (hash<ExceptionInfo> ex) {
+                results.push({"key": key, "err": ex.err, "reason": ex.arg.reason, "time": now_us() - start});
+            }
+        };
+
+        # an operation with the key "a" holds a place until the time limit
+        background slow_op("a");
+        assertTrue(PdfLimits::waitForOperations(1, 30s), "the first operation holds a place");
+
+        # another operation with the key "a" (given by callWithKey()) waits for it while a place is free, and is
+        # refused after the longest wait
+        Queue same_key();
+        background sub () {
+            date start = now_us();
+            try {
+                PdfLimits::callWithKey("a", \PdfLimits::extractText(), pdf_data);
+                same_key.push({"result": "done"});
+            } catch (hash<ExceptionInfo> ex) {
+                same_key.push({"err": ex.err, "reason": ex.arg.reason, "time": now_us() - start});
+            }
+        }();
+
+        # meanwhile an operation with another key gets the free place at once
+        date start = now_us();
+        assertEq(1, PdfLimits::extractText(pdf_data, "b").size(), "another key gets the free place");
+        assertLt(MaxShortTime, now_us() - start);
+
+        # an operation with the key "b" holds the second place: no place is free for any operation
+        background slow_op("b");
+        assertTrue(PdfLimits::waitForOperations(2, 30s), "the second operation holds a place");
+        start = now_us();
+        checkBusy(\PdfLimits::extractText(), pdf_data);
+        date waited = now_us() - start;
+        assertGe(PdfLimits::MaxWait, waited, "the operation waited the longest wait");
+        assertLt(PdfLimits::MaxWait + 10s, waited, "and not much longer");
+
+
+        hash<auto> r = same_key.get();
+        assertEq(PdfLimits::Error, r.err, "same key");
+        assertEq(PdfLimits::ReasonBusy, r.reason, "same key");
+        assertGe(PdfLimits::MaxWait, r.time, "the operation with the same key waited the longest wait");
+
+        # both slow operations end at the time limit
+        list<hash<auto>> rv = (results.get(), results.get());
+        foreach hash<auto> res in (rv) {
+            assertEq(PdfLimits::Error, res.err, res.key);
+            assertEq(PdfLimits::ReasonTimeout, res.reason, res.key);
+            assertGe(seconds(PdfLimits::MaxSeconds), res.time, res.key);
+            assertLt(seconds(PdfLimits::MaxSeconds) + 15s, res.time, res.key);
+        }
+        # the places are free again
+        assertEq(1, PdfLimits::extractText(pdf_data, "a").size(), "the places are free after the time limit");
+        # the child processes ended with the operations
+        if (PlatformOS == "Linux") {
+            assertEq((), children(getpid()), "no child process is left");
+        }
+    }
+
+    #! checks that an operation is refused as no place is free
+    private checkBusy(code call, ...) {
+        try {
+            call_function_args(call, argv);
+            assertTrue(False, "refused: busy");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq(PdfLimits::Error, ex.err, ex.desc);
+            assertEq(PdfLimits::ReasonBusy, ex.arg.reason, ex.desc);
+        }
+    }
+
+    const MaxShortTime = 30s;
+
+    #! a child that reads none of its input is ended at the time limit, which covers sending the input; a cancelled
+    #! operation ends at once and gives back its place and its key; nothing of either is left
+    /** Process::wait() of the process module ends at once when its thread is cancelled, since version 2.5.
+    */
+    stoppedChildTest() {
+        int fds = descriptorCount();
+        binary large = PdfLimitsTestDocs::largeDocument(100 * 1024 * 1024);
+        int started = PdfLimits::getStartedCount();
+        Queue q();
+        date start = now_us();
+        background sub () {
+            try {
+                PdfLimits::run("document-info", {"data": large});
+                q.push("done");
+            } catch (hash<ExceptionInfo> ex) {
+                q.push(ex.arg.reason ?? ex.err);
+            }
+        }();
+        assertTrue(PdfLimits::waitStartedCount(started + 1, 60s), "the child was started");
+        list<int> kids = children(getpid());
+        assertEq(1, kids.size(), "one child runs");
+        # the child is stopped before it reads its input: this process cannot send it
+        kill(kids[0], SIGSTOP);
+
+        # an operation of another key in the other place, cancelled after its child started
+        Queue cq();
+        int tid = background sub () {
+            try {
+                PdfLimits::extractText(slow, "cancelled");
+                cq.push("done");
+            } catch (hash<ExceptionInfo> ex) {
+                cq.push(ex.arg.reason ?? ex.err);
+            }
+        }();
+        assertTrue(PdfLimits::waitStartedCount(started + 2, 60s), "the second child was started");
+        assertEq(2, children(getpid()).size(), "two children run");
+        cancel_thread(tid);
+        # long before its deadline, while the first operation still holds its place
+        assertEq("THREAD-CANCELLED", cq.get(MaxShortTime), "the cancelled operation ends at once");
+        assertEq(kids, children(getpid()), "only the stopped child is left");
+        assertTrue(PdfLimits::waitForOperations(1, 0), "the first operation holds its place");
+        date free_start = now_us();
+        assertEq(1, PdfLimits::extractText(pdf_data, "cancelled").size(), "the key of the cancelled operation is free");
+        assertEq(1, PdfLimits::extractText(pdf_data, "third").size(), "and its place");
+        assertLt(PdfLimits::MaxWait, now_us() - free_start, "without a wait for a place");
+
+        assertEq(PdfLimits::ReasonTimeout, q.get(), "the operation ends at the time limit");
+        date took = now_us() - start;
+        assertGt(seconds(PdfLimits::MaxSeconds - 1), took, "not before the time limit");
+        assertLt(seconds(PdfLimits::MaxSeconds + 10), took, "at the time limit");
+
+        # nothing is left: no child, no descriptor, and both places are free
+        assertEq((), children(getpid()), "the stopped child was ended");
+        assertEq(fds, descriptorCount(), "no descriptor is left");
+        assertFalse(PdfLimits::waitForOperations(1, 0), "no operation holds a place");
+        Queue both();
+        free_start = now_us();
+        background sub () { both.push(PdfLimits::extractText(pdf_data, "x").size()); }();
+        background sub () { both.push(PdfLimits::extractText(pdf_data, "y").size()); }();
+        assertEq((1, 1), (both.get(), both.get()), "both places are free");
+        assertLt(PdfLimits::MaxWait, now_us() - free_start, "without a wait for a place");
+    }
+
+    #! returns the number of open descriptors of this process
+    private static int descriptorCount() {
+        Dir d();
+        d.chdir("/proc/self/fd");
+        return d.list().size();
+    }
+
+    #! returns the process IDs of the children of a process
+    private static list<int> children(int pid) {
+        list<int> rv = ();
+        Dir d();
+        d.chdir("/proc");
+        foreach string n in (d.listDirs("^[0-9]+$")) {
+            try {
+                string stat = ReadOnlyFile::readTextFile("/proc/" + n + "/stat");
+                list<string> f = stat.substr(stat.rfind(")") + 2).split(" ");
+                if (f[1].toInt() == pid) {
+                    push rv, n.toInt();
+                }
+            } catch (hash<ExceptionInfo> ex) {
+                # the process ended meanwhile
+            }
+        }
+        return rv;
+    }
+
+}

@@ -75,6 +75,40 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("add-watermark", request, hash<auto> sub () {
+            hash<auto> child_request = PdfActionBase::childRequest(request);
+            if (child_request.watermark) {
+                child_request.watermark = PdfActionBase::imageForChild(child_request.watermark);
+                if (child_request.watermark.font) {
+                    child_request.watermark.font = PdfActionBase::fontForChild(child_request.watermark.font);
+                }
+            }
+            return child_request;
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeEditorOutputResponse(data, request);
+        }
+        return cast<hash<PdfAddWatermarkResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfAddWatermarkDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
+
         if (!request.watermark) {
             throw "PDF-ERROR", "watermark specification is required";
         }
@@ -168,7 +202,7 @@ public class PdfAddWatermarkDataProvider inherits AbstractDataProvider {
         hash<PdfAddWatermarkResponse> response();
         response.success = pages_watermarked > 0;
         if (pages_watermarked > 0) {
-            response += PdfActionBase::saveEditorOutput(editor, request);
+            response.data = editor.saveToMemory();
         }
         response.page_count = page_count;
         response.pages_watermarked = pages_watermarked;

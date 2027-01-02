@@ -77,6 +77,41 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("add-signature-field", request, hash<auto> sub () {
+            hash<auto> child_request = PdfActionBase::childRequest(request);
+            if (child_request.signature) {
+                child_request.signature = PdfActionBase::imageForChild(child_request.signature);
+                if (child_request.signature.label_font) {
+                    child_request.signature.label_font =
+                        PdfActionBase::fontForChild(child_request.signature.label_font);
+                }
+            }
+            return child_request;
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeEditorOutputResponse(data, request);
+        }
+        return cast<hash<PdfAddSignatureFieldResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfAddSignatureFieldDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
+
         if (!request.signature) {
             throw "PDF-ERROR", "signature specification is required";
         }
@@ -134,7 +169,7 @@ public class PdfAddSignatureFieldDataProvider inherits AbstractDataProvider {
         hash<PdfAddSignatureFieldResponse> response();
         response.success = fields_added > 0;
         if (fields_added > 0) {
-            response += PdfActionBase::saveEditorOutput(editor, request);
+            response.data = editor.saveToMemory();
         }
         response.page_count = page_count;
         response.fields_added = fields_added;

@@ -102,19 +102,17 @@ public class PdfEncryptDataProvider inherits AbstractDataProvider {
         if (!inlist(algorithm, valid_algorithms)) {
             throw "PDF-ERROR", sprintf("invalid algorithm %y; allowed values: %y", algorithm, valid_algorithms);
         }
+        request.algorithm = algorithm;
 
         @debug("encrypting PDF: input_path=%y location=%y has_data=%y algorithm=%y",
             request.input_path, request.location, exists request.data, algorithm);
 
-        # Load document (with password if already encrypted)
-        PdfEditor editor = PdfActionBase::loadEditorWithPassword(request, request.input_password);
+        # the document is decoded and encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("encrypt", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
-        # Set encryption
-        editor.setEncryption(request.owner_password, request.user_password,
-            request.permissions, algorithm);
-
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
+        hash<auto> output = PdfActionBase::makeEditorOutputResponse(rv.data, request);
 
         hash<PdfEncryptResponse> response();
         response.success = True;
@@ -124,6 +122,15 @@ public class PdfEncryptDataProvider inherits AbstractDataProvider {
         @debug("encryption complete: size=%d", response.size);
 
         return response;
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        # Load document (with password if already encrypted)
+        PdfEditor editor = PdfActionBase::loadEditorWithPassword(request, request.input_password);
+        editor.setEncryption(request.owner_password, request.user_password, request.permissions,
+            request.algorithm);
+        return {"data": editor.saveToMemory()};
     }
 }
 }

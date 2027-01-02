@@ -18,6 +18,8 @@ License: MIT AND LGPL-2.0-or-later AND Apache-2.0 AND BSD-3-Clause AND BSL-1.0 A
 URL: https://github.com/qoretechnologies/module-pdf
 Source0: %{name}-%{version}.tar.xz
 Provides: bundled(podofo) = 1.0.3
+# the child processes of the PDF operations of PdfDataProvider (PdfLimits)
+Requires: qore-process-module
 BuildRequires: cmake >= 3.23
 BuildRequires: make
 BuildRequires: gcc-c++
@@ -44,6 +46,8 @@ BuildRequires: python3
 BuildRequires: qpdf
 BuildRequires: openssl
 BuildRequires: qore-misc-tools >= 3.0.0~
+# the child processes of the PDF operations (PdfLimits); also for the tests
+BuildRequires: qore-process-module
 %if 0%{?suse_version}
 BuildRequires: dejavu-fonts
 %else

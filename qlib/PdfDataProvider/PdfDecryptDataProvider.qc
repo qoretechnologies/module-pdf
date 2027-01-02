@@ -90,14 +90,12 @@ public class PdfDecryptDataProvider inherits AbstractDataProvider {
         @debug("decrypting PDF: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        # Load document with password
-        PdfEditor editor = PdfActionBase::loadEditorWithPassword(request, request.password);
+        # the document is decoded and encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("decrypt", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
-        # Remove encryption
-        editor.removeEncryption();
-
-        # Save the document
-        hash<auto> output = PdfActionBase::saveEditorOutput(editor, request);
+        hash<auto> output = PdfActionBase::makeEditorOutputResponse(rv.data, request);
 
         hash<PdfDecryptResponse> response();
         response.success = True;
@@ -106,6 +104,13 @@ public class PdfDecryptDataProvider inherits AbstractDataProvider {
         @debug("decryption complete: size=%d", response.size);
 
         return response;
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfEditor editor = PdfActionBase::loadEditorWithPassword(request, request.password);
+        editor.removeEncryption();
+        return {"data": editor.saveToMemory()};
     }
 }
 }

@@ -95,6 +95,33 @@ public class PdfCreateFormFieldDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("create-form-field", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeEditorOutputResponse(data, request);
+        }
+        return cast<hash<PdfCreateFormFieldResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfCreateFormFieldDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
+
         # Validate required fields
         if (!request.field && !request.fields) {
             throw "PDF-ERROR", "either field or fields must be specified";
@@ -216,7 +243,7 @@ public class PdfCreateFormFieldDataProvider inherits AbstractDataProvider {
         hash<PdfCreateFormFieldResponse> response();
         response.success = fields_created > 0;
         if (fields_created > 0) {
-            response += PdfActionBase::saveEditorOutput(editor, request);
+            response.data = editor.saveToMemory();
         }
         response.fields_created = fields_created;
         response.warnings = warnings ? warnings : NOTHING;

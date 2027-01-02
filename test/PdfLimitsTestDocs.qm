@@ -1,0 +1,107 @@
+# -*- mode: qore; indent-tabs-mode: nil -*-
+#! @file PdfLimitsTestDocs.qm makes the PDF documents of the limits tests
+
+/*  PdfLimitsTestDocs.qm Copyright (C) 2026 Qore Technologies, s.r.o.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+*/
+
+%requires qore >= 3.0
+
+module PdfLimitsTestDocs {
+    version = "1.0";
+    desc = "makes the PDF documents of the limits tests";
+    author = "Qore Technologies, s.r.o.";
+    url = "https://qore.org";
+    license = "MIT";
+}
+
+#! Makes PDF documents whose pages share one compressed content stream
+public namespace PdfLimitsTestDocs {
+#! Returns a document whose pages share a stream that draws lines: \a size bytes of operators
+public binary sub pathDocument(int size, int pages, int page_size = 612) {
+    string op = "0 0 m 1 1 l S\n";
+    return make(strmul(op, size / op.size()), pages, page_size, False);
+}
+
+#! Returns a document whose pages share a stream that shows \a chars characters of text
+public binary sub textDocument(int chars, int pages) {
+    # lines of 100 characters
+    string line = "(" + strmul("a", 100) + ") Tj 0 -1 Td\n";
+    return make("BT /F1 1 Tf 0 700 Td\n" + strmul(line, chars / 100) + "ET\n", pages, 612, True);
+}
+
+#! Returns a one-page text document that also holds a stream of random (incompressible) bytes, which no page uses
+/** @param size the bytes of the unused stream
+*/
+public binary sub largeDocument(int size) {
+    return make("BT /F1 12 Tf 72 700 Td (large document) Tj ET\n", 1, 612, True, get_random_bytes(size));
+}
+
+#! Returns a document with the given content stream on each page, and optionally an unused stream
+binary sub make(string content, int pages, int page_size, bool font, *binary filler) {
+    binary stream = compress(content);
+    # an unused stream is referenced from the catalog, so that a saved document keeps it
+    string catalog = filler
+        ? sprintf("<< /Type /Catalog /Pages 2 0 R /QoreFiller %d 0 R >>", 4 + pages + (font ? 1 : 0))
+        : "<< /Type /Catalog /Pages 2 0 R >>";
+    list<string> objs = (
+        catalog,
+        sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", (map sprintf("%d 0 R", 4 + $1), xrange(pages)).join(" "),
+            pages),
+    );
+    binary out = binary("%PDF-1.7\n");
+    list<int> offsets = ();
+    int n = 0;
+    # the catalog and the page tree
+    foreach string obj in (objs) {
+        push offsets, out.size();
+        out += binary(sprintf("%d 0 obj\n%s\nendobj\n", ++n, obj));
+    }
+    # the shared stream
+    push offsets, out.size();
+    out += binary(sprintf("%d 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", ++n, stream.size()));
+    out += stream;
+    out += binary("\nendstream\nendobj\n");
+    string resources = font ? sprintf(" /Resources << /Font << /F1 %d 0 R >> >>", 4 + pages) : "";
+    for (int i = 0; i < pages; ++i) {
+        push offsets, out.size();
+        out += binary(sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 3 0 R%s >>"
+            "\nendobj\n", ++n, page_size, page_size == 612 ? 792 : page_size, resources));
+    }
+    if (font) {
+        push offsets, out.size();
+        out += binary(sprintf("%d 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n", ++n));
+    }
+    if (filler) {
+        push offsets, out.size();
+        out += binary(sprintf("%d 0 obj\n<< /Length %d >>\nstream\n", ++n, filler.size()));
+        out += filler;
+        out += binary("\nendstream\nendobj\n");
+    }
+    int xref = out.size();
+    string table = sprintf("xref\n0 %d\n0000000000 65535 f \n", n + 1);
+    foreach int offset in (offsets) {
+        table += sprintf("%010d 00000 n \n", offset);
+    }
+    table += sprintf("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", n + 1, xref);
+    out += binary(table);
+    return out;
+}
+}

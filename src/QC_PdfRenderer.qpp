@@ -105,13 +105,17 @@ static hash<PdfRenderResult> PdfRenderer::renderPage(string path, int page_index
     @param page_index zero-based page index, at most 2147483647
     @param dpi positive resolution in DPI, at most 2147483647; resulting bitmap
     dimensions and allocation must also fit PDFium limits
+    @param max_pixels if positive, the most pixels (width times height) of the bitmap: a larger one is refused before
+    it is allocated (since %pdf 1.2)
 
     @return a @ref Qore::Pdf::PdfRenderResult hash with pixel data
 
     @throw PDF-ERROR if rendering fails, dimensions are out of range, or PDFium is unavailable
+    @throw PDF-LIMIT-ERROR the bitmap would have more than \a max_pixels pixels; the exception's \c arg is
+    <tt>{"reason": "too-large"}</tt>
 */
 static hash<PdfRenderResult> PdfRenderer::renderPageFromData(binary data, int page_index,
-        *int dpi = 150) [flags=NAMED_ARGS,RET_VALUE_ONLY] {
+        *int dpi = 150, *int max_pixels) [flags=NAMED_ARGS,RET_VALUE_ONLY] {
     if (dpi <= 0 || dpi > std::numeric_limits<int>::max()) {
         xsink->raiseException("PDF-ERROR", "DPI must be positive and fit in a signed 32-bit integer");
         return QoreValue();
@@ -124,7 +128,8 @@ static hash<PdfRenderResult> PdfRenderer::renderPageFromData(binary data, int pa
         xsink->raiseException("PDF-ERROR", "data is required");
         return QoreValue();
     }
-    return QorePdfRenderer::renderPageFromData(data, static_cast<int>(page_index), static_cast<int>(dpi), xsink);
+    return QorePdfRenderer::renderPageFromData(data, static_cast<int>(page_index), static_cast<int>(dpi), xsink,
+        max_pixels);
 }
 
 //! Extracts text from a page

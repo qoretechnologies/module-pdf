@@ -21,6 +21,7 @@ Build-Depends: debhelper-compat (= 13),
                libqore-dev (>= 3.0.0~),
                qore (>= 3.0.0~),
                qore-misc-tools (>= 3.0.0~) <!nocheck>,
+               qore-process-module <!nocheck>,
                python3
 Build-Depends-Indep: doxygen <!nodoc>
 Standards-Version: 4.7.4
@@ -33,7 +34,8 @@ Package: qore-pdf-module
 Architecture: any
 Depends: ${qore:Depends},
          ${shlibs:Depends},
-         ${misc:Depends}
+         ${misc:Depends},
+         qore-process-module
 Suggests: qore-pdf-module-doc
 Description: PDF documents and data providers for Qore
  Native PDF creation, reading, editing, forms, encryption and signatures,

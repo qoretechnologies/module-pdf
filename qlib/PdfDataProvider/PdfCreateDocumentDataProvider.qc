@@ -65,17 +65,44 @@ public class PdfCreateDocumentDataProvider inherits AbstractDataProvider {
         # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
         PdfActionBase::checkCallerPaths(request, ("output_path",), ("output_location",));
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("create-document", request, hash<auto> sub () {
+            return request - ("output_path", "output_location", "return_data", "overwrite");
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeOutputResponse(data, request);
+        }
+        return cast<hash<PdfCreateDocumentResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfCreateDocumentDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
         @debug("creating document: output_path=%y output_location=%y",
             request.output_path, request.output_location);
 
         PdfWriter writer();
 
         if (request.font_options) {
-            writer.setFontOptions(request.font_options);
+            # the request can be given to PdfLimits::run() as plain hashes
+            writer.setFontOptions(cast<hash<PdfFontOptions>>(request.font_options));
         }
 
         if (request.metadata) {
-            writer.setMetadata(request.metadata);
+            writer.setMetadata(cast<hash<PdfMetadata>>(request.metadata));
         }
 
         if (request.pages) {
@@ -83,7 +110,8 @@ public class PdfCreateDocumentDataProvider inherits AbstractDataProvider {
                 throw "PDF-ERROR", "pages cannot be empty";
             }
 
-            foreach hash<PdfCreatePageSpec> page in (request.pages) {
+            foreach hash<auto> spec in (request.pages) {
+                hash<PdfCreatePageSpec> page = cast<hash<PdfCreatePageSpec>>(spec);
                 string type = tolower(page.type);
                 float width = 612.0;
                 float height = 792.0;
@@ -131,7 +159,7 @@ public class PdfCreateDocumentDataProvider inherits AbstractDataProvider {
         }
 
         binary pdf_data = writer.saveToMemory();
-        hash<auto> output = PdfActionBase::makeOutputResponse(pdf_data, request);
+        hash<auto> output = {"data": pdf_data};
 
         hash<PdfCreateDocumentResponse> response();
         response.success = True;

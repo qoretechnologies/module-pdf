@@ -74,21 +74,34 @@ public class PdfSetMetadataDataProvider inherits AbstractDataProvider {
         @debug("setting metadata: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        PdfDocument doc = PdfActionBase::loadDocument(request);
-        doc.setMetadata(request.metadata);
+        # the document is decoded and encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("set-metadata", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
-        binary pdf_data = doc.toData();
-        hash<auto> output = PdfActionBase::makeOutputResponse(pdf_data, request);
+        hash<auto> output = PdfActionBase::makeOutputResponse(rv.data, request);
 
         hash<PdfSetMetadataResponse> response();
         response.success = True;
         response += output;
-        response.page_count = doc.pageCount();
-        response.warnings = doc.getWarnings();
+        response.page_count = rv.page_count;
+        response.warnings = rv.warnings;
 
         @debug("metadata set: pages=%d", response.page_count);
 
         return response;
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfDocument doc = PdfActionBase::loadDocument(request);
+        # the request can be given to PdfLimits::run() as plain hashes
+        doc.setMetadata(cast<hash<PdfMetadata>>(request.metadata));
+        return {
+            "data": doc.toData(),
+            "page_count": doc.pageCount(),
+            "warnings": doc.getWarnings(),
+        };
     }
 }
 }

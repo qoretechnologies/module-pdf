@@ -68,16 +68,29 @@ public class PdfDocumentInfoDataProvider inherits AbstractDataProvider {
         @debug("getting document info: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        PdfDocument doc = PdfActionBase::loadDocument(request);
+        # the document is decoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("document-info", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
         hash<PdfDocumentInfoResponse> response();
-        response.page_count = doc.pageCount();
-        response.metadata = doc.metadata();
-        response.warnings = doc.getWarnings();
+        response.page_count = rv.page_count;
+        response.metadata = rv.metadata;
+        response.warnings = rv.warnings;
 
         @debug("document info retrieved: pages=%d", response.page_count);
 
         return response;
+    }
+
+    #! Returns the information of a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfDocument doc = PdfActionBase::loadDocument(request);
+        return {
+            "page_count": doc.pageCount(),
+            "metadata": doc.metadata(),
+            "warnings": doc.getWarnings(),
+        };
     }
 }
 }

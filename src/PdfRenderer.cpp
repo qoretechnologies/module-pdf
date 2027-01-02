@@ -118,7 +118,7 @@ private:
 
 // Internal helper: render a page from an already-loaded document
 static QoreHashNode* renderPageFromDoc(FPDF_DOCUMENT doc, int page_index, int dpi,
-        ExceptionSink* xsink) {
+        ExceptionSink* xsink, int64 max_pixels = 0) {
     int page_count = FPDF_GetPageCount(doc);
     if (page_index >= page_count) {
         pdf_error(xsink, "Page index out of range");
@@ -139,6 +139,14 @@ static QoreHashNode* renderPageFromDoc(FPDF_DOCUMENT doc, int page_index, int dp
     if (!std::isfinite(width) || !std::isfinite(height) || width < 1 || height < 1
             || width > max_size / 4 || height > max_size || width * height > max_size / 4) {
         pdf_error(xsink, "Rendered bitmap dimensions are outside the supported range");
+        return nullptr;
+    }
+    // the caller's limit on the bitmap, checked before it is allocated
+    if (max_pixels > 0 && width * height > static_cast<double>(max_pixels)) {
+        ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
+        arg->setKeyValue("reason", new QoreStringNode("too-large"), xsink);
+        xsink->raiseExceptionArg("PDF-LIMIT-ERROR", arg.release(), new QoreStringNode("the rendered page would "
+            "exceed the bitmap limit"));
         return nullptr;
     }
     int width_px = static_cast<int>(width);
@@ -311,7 +319,7 @@ QoreHashNode* QorePdfRenderer::renderPage(const std::string& path, int page_inde
 }
 
 QoreHashNode* QorePdfRenderer::renderPageFromData(const BinaryNode* data, int page_index, int dpi,
-        ExceptionSink* xsink) {
+        ExceptionSink* xsink, int64 max_pixels) {
 #ifndef HAVE_PDFIUM
     pdf_error(xsink, "PDFium support is not available");
     return nullptr;
@@ -339,7 +347,7 @@ QoreHashNode* QorePdfRenderer::renderPageFromData(const BinaryNode* data, int pa
         return nullptr;
     }
 
-    return renderPageFromDoc(doc, page_index, dpi, xsink);
+    return renderPageFromDoc(doc, page_index, dpi, xsink, max_pixels);
 #endif
 }
 
