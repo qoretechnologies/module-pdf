@@ -36,9 +36,11 @@ public:
     static QoreHashNode* renderPage(const std::string& path, int page_index, int dpi,
             ExceptionSink* xsink);
     static QoreHashNode* renderPageFromData(const BinaryNode* data, int page_index, int dpi,
-            ExceptionSink* xsink);
+            ExceptionSink* xsink, int64 max_pixels = 0);
     static QoreStringNode* extractText(const std::string& path, int page_index, ExceptionSink* xsink);
     static QoreStringNode* extractTextFromData(const BinaryNode* data, int page_index,
+            ExceptionSink* xsink);
+    static QoreListNode* extractTextOfPagesFromData(const BinaryNode* data, int64 max_pages, int64 max_size,
             ExceptionSink* xsink);
 };
 

@@ -11,13 +11,15 @@
 %bcond_without docs
 %global _find_debuginfo_dwz_opts %{nil}
 Name: qore-pdf-module
-Version: 1.1.1
+Version: 1.2.0
 Release: 1%{?dist}
 Summary: PDF documents, rendering and data providers for Qore
 License: MIT AND LGPL-2.0-or-later AND Apache-2.0 AND BSD-3-Clause AND BSL-1.0 AND Unicode-DFS-2015
 URL: https://github.com/qoretechnologies/module-pdf
 Source0: %{name}-%{version}.tar.xz
 Provides: bundled(podofo) = 1.0.3
+# the child processes of the PDF operations of PdfDataProvider (PdfLimits)
+Requires: qore-process-module
 BuildRequires: cmake >= 3.23
 BuildRequires: make
 BuildRequires: gcc-c++
@@ -39,6 +41,8 @@ BuildRequires: pkgconfig(zlib)
 BuildRequires: pkgconfig(lcms2)
 BuildRequires: qore-devel >= 3.0.0~
 BuildRequires: qore-rpm-macros >= 3.0.0~
+# PdfDataProvider requires it, also when it is compiled
+BuildRequires: qore-process-module >= 2.5
 %if %{with tests}
 BuildRequires: python3
 BuildRequires: qpdf

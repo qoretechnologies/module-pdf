@@ -59,8 +59,52 @@ The code that decides is that of the caller of the module code that calls these 
 these classes for that code, also paths of its own (temporary or cached files); module code that serves restricted
 code uses the methods that take and return data.
 
+\section pdflimits Limits on Memory and Time
+
+The actions of the \c PdfDataProvider module and
+@ref PdfDataProvider::PdfLimits::extractText() "PdfLimits::extractText()" do their PDF work in a child process for each operation, with limits on its memory and time (see
+@ref PdfDataProvider::PdfLimits "PdfLimits"):
+
+|!Limit|!Value
+|memory of the child process (Linux)|1 GiB
+|time of an operation once it has a place, and processor time of its child|60 seconds
+|operations at a time in a process|2; at most one for each caller key
+|longest wait for a place|30 seconds
+|pages whose text is extracted at once|2000
+|text extracted at once|10 MiB
+|data and input of an operation|256 MiB
+|result of an operation|512 MiB
+|resolution of a rendered page|600 dpi
+|pixels of a rendered page|40 million
+
+The child is the %Qore interpreter of the calling process (or, if the calling process is not a %Qore interpreter,
+the first \c qore in \c PATH), whose program may not use files, the network or processes; it gets the document as
+data and gives back the result, and
+the files and locations of a request are read and written by the calling process as the calling code may read and
+write them: they are read by the calling thread before the operation waits for a place (only regular files are read),
+so a slow file or location holds no place, and no time limit applies to reading them. Each operation that reads its
+input or waits for a place holds up to 256 MiB of files and locations that the module reads for it in the calling
+process; there is no common limit for several operations. The data given in a request itself (\c data as a value), and
+data that code given to \c PdfLimits::runWithInput() reads by other means, are counted only when the request is
+complete, before the operation waits for a place: until then such an operation can hold more. An operation that
+exceeds a limit, or that cannot be done in a child process, is refused with a \c PDF-LIMIT-ERROR exception whose \c
+arg hash has a \c reason (\c "too-large", \c "timeout", \c "busy", \c "not-configured" or \c "failed"); the operation
+is never done in the calling process instead. An operation whose thread is cancelled ends at once with
+version 2.5 or later of the \c process module, and at its time limit (at most 60 seconds after it had a place) with an
+older one; it then gives back its place and its key, as does a cancelled thread inside \c PdfLimits::callWithKey().
+On macOS, which does not enforce the memory limit, the other limits hold.
+
+The native classes (@ref Qore::Pdf::PdfDocument "PdfDocument", @ref Qore::Pdf::PdfEditor "PdfEditor",
+@ref Qore::Pdf::PdfRenderer "PdfRenderer" and the others) work in the calling process: code that gives them documents
+that it does not trust uses the actions or @ref PdfDataProvider::PdfLimits "PdfLimits".  For the child process, the
+module uses @ref Qore::Pdf::PdfDocument::mergeData() "PdfDocument::mergeData()",
+@ref Qore::Pdf::PdfDocument::splitToData() "PdfDocument::splitToData()", the \c max_pixels argument of
+@ref Qore::Pdf::PdfRenderer::renderPageFromData() "PdfRenderer::renderPageFromData()" and the \c font_data of a
+@ref Qore::Pdf::PdfFontSpec "PdfFontSpec", which work on data only.
+
 \section pdfdependencies Dependencies
 
+- the \c process module (required by \c PdfDataProvider, for its child processes)
 - QPDF (required)
 - PoDoFo (required; bundled by default, LGPL-2.0-or-later)
 - PDFium (optional)

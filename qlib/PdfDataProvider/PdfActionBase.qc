@@ -30,6 +30,21 @@ public namespace PdfDataProvider {
 /** Provides common functionality for loading PDFs and writing output.
 */
 public class PdfActionBase inherits AbstractDataProvider {
+    public {
+        #! The fields of a request that are input files, read by the calling process (see runLimited())
+        const InputFileKeys = {
+            "input_path": True, "image_path": True, "font_path": True, "certificate_path": True,
+            "private_key_path": True,
+        };
+    }
+
+    private:internal {
+        #! the bytes of input that the operation of each thread has read (runLimited()), by thread
+        static hash<string, int> input_counts = {};
+        #! the lock of @ref input_counts
+        static Mutex input_lock();
+    }
+
     #! Loads a PdfDocument from a request hash (input_path, data, or location)
     /**
         @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is restricted
@@ -138,7 +153,8 @@ public class PdfActionBase inherits AbstractDataProvider {
         hash<auto> response = {};
 
         # Write to output_path if specified
-        if (req.output_path) {
+        # a path is tested with val(): "0" is a path
+        if (req.output_path.val()) {
             PdfActionBase::writeBinaryFile(req.output_path, pdf_data);
             response."output_path" = req.output_path;
         } else if (req.overwrite && PdfActionBase::hasFilePathInput(req)) {
@@ -149,7 +165,7 @@ public class PdfActionBase inherits AbstractDataProvider {
         }
 
         # Write to output_location if specified
-        if (req.output_location) {
+        if (req.output_location.val()) {
             FileLocationHandler::writeFileToLocation(req.output_location, pdf_data);
             response."output_location" = req.output_location;
         }
@@ -275,6 +291,23 @@ public class PdfActionBase inherits AbstractDataProvider {
         functional domain of the handler of a location
     */
     static checkCallerPaths(hash<auto> req, list<string> paths, *list<string> locations) {
+        if (PdfLimits::inChild()) {
+            # the child process of an operation reads no file or location: the calling process reads them
+            foreach string field in (paths) {
+                foreach auto v in (PdfActionBase::getFieldValues(req, field.split("."))) {
+                    if (exists v) {
+                        throw "PERMISSION-DENIED", sprintf("the %y field of the request cannot be used in the child "
+                            "process of a PDF operation, which reads no file", field);
+                    }
+                }
+            }
+            foreach string field in (locations) {
+                if (exists req{field}) {
+                    throw "PERMISSION-DENIED", sprintf("the %y field of the request cannot be used in the child "
+                        "process of a PDF operation, which reads no location", field);
+                }
+            }
+        }
         foreach string field in (paths) {
             foreach auto v in (PdfActionBase::getFieldValues(req, field.split("."))) {
                 if (exists v && SandboxManager::isLentToRestricted(DOM_FILESYSTEM)) {
@@ -388,7 +421,7 @@ public class PdfActionBase inherits AbstractDataProvider {
                 break;
             } catch (hash<ExceptionInfo> ex) {
                 # another file has the name: another name is tried
-                if (exists hlstat(temp_path) && ++tries < 10) {
+                if (!PdfLimits::isStopError(ex.err) && exists hlstat(temp_path) && ++tries < 10) {
                     continue;
                 }
                 rethrow;
@@ -417,6 +450,352 @@ public class PdfActionBase inherits AbstractDataProvider {
         f.write(data);
     }
 
+    #! Returns the input document of a request (\c input_path, a location or \c data), read by this process
+    /** The file or location is read as the calling code may read it, before the document is decoded in a child
+        process (see @ref PdfDataProvider::PdfLimits "PdfLimits").
+
+        @param req the request
+        @param location_field the field of the request that is the input document's location
+        @param data_first if \c data is taken before the location (as the actions that render and read documents
+        do), not after it (as the editing actions do)
+
+        @return the document, or @ref nothing if the request gives none
+
+        @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
+        restricted from the \c FILESYSTEM functional domain, or from a functional domain of the handler of the
+        location; see checkCallerPaths()
+    */
+    static *binary inputData(hash<auto> req, string location_field = "location", bool data_first = False) {
+        # a path is tested with val(): "0" is a path
+        if (req.input_path.val()) {
+            return PdfActionBase::readInputFile(req.input_path);
+        }
+        # empty data are not given when the request has a location
+        if (data_first && exists req.data && (req.data.size() || !req{location_field}.val())) {
+            return req.data;
+        }
+        if (req{location_field}.val()) {
+            return PdfActionBase::readLocationForChild(req{location_field});
+        }
+        if (exists req.data) {
+            return req.data;
+        }
+    }
+
+    #! Reads a location for the child process of an operation, up to the input limit
+    /** The location is read as a stream, as the calling code may read it, and reading stops when it is larger than
+        @ref PdfDataProvider::PdfLimits::MaxInput "MaxInput" bytes; in an operation of an action (runLimited()),
+        reading stops when the input of the operation is larger.
+
+        @throw PDF-LIMIT-ERROR the location, or the input of its operation, is larger than
+        @ref PdfDataProvider::PdfLimits::MaxInput "MaxInput" bytes (reason \c too-large)
+        @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
+        restricted from a functional domain of the handler of the location; see checkCallerPaths()
+    */
+    static binary readLocationForChild(string location) {
+        if (PdfLimits::inChild()) {
+            throw "PERMISSION-DENIED", sprintf("the location %y cannot be read in the child process of a PDF "
+                "operation", location);
+        }
+        # the location is the caller's input (also when this public method is called directly)
+        PdfActionBase::checkCallerLocation("location", location);
+        InputStream stream = FileLocationHandler::getBinaryStreamFromLocation(location);
+        list<binary> chunks = ();
+        int size = 0;
+        while (*binary chunk = stream.read(1024 * 1024)) {
+            size += chunk.size();
+            if (size > PdfLimits::MaxInput) {
+                PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("the location %y exceeds %d bytes", location,
+                    PdfLimits::MaxInput));
+            }
+            PdfActionBase::countInput(chunk.size());
+            push chunks, chunk;
+        }
+        binary rv = binary();
+        map rv += $1, chunks;
+        return rv;
+    }
+
+    #! Reads an input document file for the calling code, as readFileForChild()
+    /** @throw FILESYSTEM-ACCESS-DENIED, PERMISSION-DENIED the calling code may not read the file
+        @throw PDF-ERROR the file cannot be read
+    */
+    static binary readInputFile(string path) {
+        return PdfActionBase::readFileForChild(path, "PDF");
+    }
+
+    #! Reads a file of a request for the child process, as the calling code may read it
+    /** Only a regular file is read, and its size is checked before it is read: a file larger than
+        @ref PdfDataProvider::PdfLimits::MaxInput "PdfLimits::MaxInput" is refused, and in an operation of an action
+        (runLimited()) a file that makes the input of the operation larger.
+
+        @param path the file
+        @param what what the file is, for the error's description (ex: \c "PDF")
+
+        @throw FILESYSTEM-ACCESS-DENIED, PERMISSION-DENIED the calling code (also the code that a host-created
+        provider was lent to) may not read the file; see checkCallerPaths()
+        @throw PDF-LIMIT-ERROR the file, or the input of its operation, is too large (reason \c too-large)
+        @throw PDF-ERROR the file cannot be read, or is not a regular file (ex: a FIFO or a device)
+    */
+    static binary readFileForChild(string path, string what) {
+        if (PdfLimits::inChild()) {
+            throw "PERMISSION-DENIED", sprintf("the %s file %y cannot be read in the child process of a PDF operation",
+                what, path);
+        }
+        # the path is the caller's input (also when this public method is called directly): nothing is opened or
+        # measured for code that may not use files
+        PdfActionBase::checkCallerPaths({"path": path}, ("path",));
+        binary data;
+        try {
+            # a FIFO or device has no size: only a regular file is opened, without blocking if the path has become
+            # another file, and the open file is checked again
+            *hash<StatInfo> st = hstat(path);
+            if (!st) {
+                throw "PDF-ERROR", sprintf("cannot read %s file %y: %s", what, path, strerror());
+            }
+            if (st.type != "REGULAR") {
+                throw "PDF-ERROR", sprintf("cannot read %s file %y: it is not a regular file", what, path);
+            }
+            File f();
+            f.open2(path, O_RDONLY | O_NONBLOCK);
+            hash<StatInfo> info = f.hstat();
+            if (info.type != "REGULAR") {
+                throw "PDF-ERROR", sprintf("cannot read %s file %y: it is not a regular file", what, path);
+            }
+            int size = info.size;
+            if (size > PdfLimits::MaxInput) {
+                PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("the %s file %y exceeds %d bytes", what, path,
+                    PdfLimits::MaxInput));
+            }
+            PdfActionBase::countInput(size);
+            data = f.readBinary(size) ?? binary();
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED" || ex.err == PdfLimits::Error
+                || ex.err == "PDF-ERROR" || PdfLimits::isStopError(ex.err)) {
+                rethrow;
+            }
+            throw "PDF-ERROR", sprintf("cannot read %s file %y: %s", what, path, ex.desc);
+        }
+        return data;
+    }
+
+    #! Returns the request for the child process: the input document as data, without its files and locations
+    /** The outputs are removed: they are written by this process with the result of the child (see
+        @ref PdfDataProvider::PdfLimits "PdfLimits").
+
+        @param req the request
+        @param location_field the field of the request that is the input document's location
+        @param data_first if \c data is taken before the location (see inputData())
+
+        @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
+        restricted from the \c FILESYSTEM functional domain, or from a functional domain of the handler of the
+        location; see checkCallerPaths()
+    */
+    static hash<auto> childRequest(hash<auto> req, string location_field = "location", bool data_first = False) {
+        # the caller's hash can have a narrower value type (ex: hash<string, string>)
+        hash<auto> rv = PdfActionBase::untypedCopy(req - ("input_path", location_field, "output_path",
+            "output_location", "overwrite", "output_dir", "return_data"));
+        *binary data = PdfActionBase::inputData(req, location_field, data_first);
+        if (exists data) {
+            rv.data = data;
+        }
+        return rv;
+    }
+
+    #! Returns an image specification for the child process, with the image file read as \c image_data
+    /** @param image the image specification
+
+        @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
+        restricted from the \c FILESYSTEM functional domain; see checkCallerPaths()
+        @throw PDF-ERROR the image file cannot be read
+    */
+    static *hash<auto> imageForChild(*hash<auto> image) {
+        if (!image.image_path) {
+            return image;
+        }
+        # the caller's hash can have a narrower value type (ex: hash<string, string>)
+        hash<auto> spec = PdfActionBase::untypedCopy(image);
+        spec.image_data = PdfActionBase::readFileForChild(spec.image_path, "image");
+        remove spec.image_path;
+        return spec;
+    }
+
+    #! Returns a font specification for the child process, with the font file read as \c font_data
+    /** The font file is read here, as the calling code may read it: the child process gets no path.
+
+        @param spec the font specification
+
+        @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
+        restricted from the \c FILESYSTEM functional domain; see checkCallerPaths()
+        @throw PDF-ERROR the font file cannot be read
+    */
+    static *hash<auto> fontForChild(*hash<auto> spec) {
+        if (!spec.font_path.val()) {
+            return spec;
+        }
+        # the caller's hash can have a narrower value type (ex: hash<string, string>)
+        hash<auto> font = PdfActionBase::untypedCopy(spec);
+        font.font_data = PdfActionBase::readFileForChild(font.font_path, "font");
+        remove font.font_path;
+        return font;
+    }
+
+    #! Returns a copy of a hash whose values can have any type
+    static hash<auto> untypedCopy(hash<auto> h) {
+        hash<auto> rv = {};
+        foreach hash<auto> i in (h.pairIterator()) {
+            rv{i.key} = i.value;
+        }
+        return rv;
+    }
+
+    #! Writes the document that a child process made for an editing action and returns the response fields
+    /** As saveEditorOutput(), with the document as data: an \c output_path that is the \c input_path, or the input
+        file with \c overwrite, is replaced atomically; the document is returned when \c return_data is set, or when
+        it is written to no \c output_path and no \c output_location (\c overwrite alone returns it too).
+    */
+    static hash<auto> makeEditorOutputResponse(binary pdf_data, hash<auto> req) {
+        # the paths and location are the caller's input; with overwrite, the input file is written
+        PdfActionBase::checkCallerPaths(req, req.overwrite ? ("output_path", "input_path") : ("output_path",),
+            ("output_location",));
+        # a path is tested with val(): "0" is a path
+        bool has_output_path = req.output_path.val();
+        bool has_output_location = req.output_location.val();
+        bool do_return_data = exists req.return_data ? req.return_data : !(has_output_path || has_output_location);
+
+        hash<auto> response = {};
+        if (has_output_path) {
+            if (req.output_path == req.input_path) {
+                PdfActionBase::replaceFile(req.output_path, pdf_data);
+            } else {
+                PdfActionBase::writeBinaryFile(req.output_path, pdf_data);
+            }
+            response."output_path" = req.output_path;
+        } else if (req.overwrite && PdfActionBase::hasFilePathInput(req)) {
+            PdfActionBase::replaceFile(req.input_path, pdf_data);
+            response."output_path" = req.input_path;
+        }
+        if (has_output_location) {
+            FileLocationHandler::writeFileToLocation(req.output_location, pdf_data);
+            response."output_location" = req.output_location;
+        }
+        if (do_return_data) {
+            response."data" = pdf_data;
+        }
+        response."size" = pdf_data.size();
+        return response;
+    }
+
+    #! Runs an operation of an action in a child process with limits (see @ref PdfDataProvider::PdfLimits "PdfLimits")
+    /** The files of the caller's request are counted by their sizes first; then its files and locations are read by
+        \a build in the calling thread, with no time limit, and reading stops when the input of the operation exceeds
+        @ref PdfDataProvider::PdfLimits::MaxInput "MaxInput"; only then does the operation wait for a place.  The
+        input is limited for each operation, not for several operations together.
+
+        @param operation the name of the operation
+        @param request the caller's request
+        @param build makes the request of the child: reads the files and locations of \a request
+
+        @throw PDF-LIMIT-ERROR a limit was exceeded, or the child process cannot be started
+    */
+    static auto runLimited(string operation, hash<auto> request, code build) {
+        PdfActionBase::checkFileSizes(request);
+        return PdfLimits::runWithInput(operation, auto sub () {
+            # counts what the readers of this class read for this operation only (also in a nested operation)
+            int tid = gettid();
+            # the outer count comes back when the operation ends, also when its thread is cancelled
+            # (see PdfLimitsCleanup)
+            PdfLimitsCleanup restore;
+            {
+                AutoLock al(input_lock);
+                *int outer = input_counts{tid};
+                input_counts{tid} = 0;
+                restore = new PdfLimitsCleanup(sub () {
+                    AutoLock rl(input_lock);
+                    if (exists outer) {
+                        input_counts{tid} = outer;
+                    } else {
+                        remove input_counts{tid};
+                    }
+                });
+            }
+            return build();
+        });
+    }
+
+    #! Counts input that the current thread's operation reads (runLimited()); outside an operation, nothing
+    private:internal static countInput(int bytes) {
+        int tid = gettid();
+        AutoLock al(input_lock);
+        *int count = input_counts{tid};
+        if (!exists count) {
+            return;
+        }
+        # compared without adding, so that no sum can overflow
+        if (bytes > PdfLimits::MaxInput - count) {
+            PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("the input of the PDF operation exceeds %d bytes",
+                PdfLimits::MaxInput));
+        }
+        input_counts{tid} = count + bytes;
+    }
+
+    #! Refuses a request whose files are larger together than @ref PdfDataProvider::PdfLimits::MaxInput "MaxInput"
+    /** Counts the files of the request (its input, image, font, certificate and key files, the inputs of a merge)
+        by their sizes, before any is read; a file that cannot be read is left to the reader.
+
+        @throw PERMISSION-DENIED the calling code (also the code that a host-created provider was lent to) is
+        restricted from the \c FILESYSTEM functional domain; see checkCallerPaths()
+    */
+    static checkFileSizes(hash<auto> request) {
+        int size = 0;
+        foreach string path in (PdfActionBase::filePaths(request)) {
+            # the paths are the caller's input (also when this public method is called directly): nothing is measured
+            # for code that may not use files
+            PdfActionBase::checkCallerPaths({"path": path}, ("path",));
+            try {
+                size += hstat(path).size;
+            } catch (hash<ExceptionInfo> ex) {
+                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED"
+                        || PdfLimits::isStopError(ex.err)) {
+                    rethrow;
+                }
+                # the reader reports it
+            }
+        }
+        if (size > PdfLimits::MaxInput) {
+            PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("the files of the PDF operation exceed %d bytes "
+                "together", PdfLimits::MaxInput));
+        }
+    }
+
+    #! Returns the input files of a request: its input, image, font, certificate and key files, and merge inputs
+    private static list<string> filePaths(auto v, bool top = True) {
+        list<string> rv = ();
+        switch (v.typeCode()) {
+            case NT_HASH:
+                foreach string key in (keys v) {
+                    # the keys of the form data are the names of the document's fields
+                    if (top && PdfLimits::DocumentNameFields{key}) {
+                        continue;
+                    }
+                    if (InputFileKeys{key} && v{key}.typeCode() == NT_STRING && v{key}.val()) {
+                        push rv, v{key};
+                    } else if (top && key == "inputs" && v{key}.typeCode() == NT_LIST) {
+                        rv += select v{key}, $1.typeCode() == NT_STRING;
+                    } else {
+                        rv += PdfActionBase::filePaths(v{key}, False);
+                    }
+                }
+                break;
+            case NT_LIST:
+                foreach auto e in (v) {
+                    rv += PdfActionBase::filePaths(e, False);
+                }
+                break;
+        }
+        return rv;
+    }
+
     #! Validates an image specification (image_path or image_data) before modifying any page
     /** @return the image dimensions hash (\c width, \c height)
         @throw PERMISSION-DENIED the calling code is restricted from the \c FILESYSTEM functional domain
@@ -428,7 +807,8 @@ public class PdfActionBase inherits AbstractDataProvider {
             try {
                 ReadOnlyFile f(spec.image_path);
             } catch (hash<ExceptionInfo> ex) {
-                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED") {
+                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED"
+                        || PdfLimits::isStopError(ex.err)) {
                     rethrow;
                 }
                 throw "PDF-ERROR", sprintf("cannot read image file %y: %s", spec.image_path, ex.desc);
@@ -450,12 +830,21 @@ public class PdfActionBase inherits AbstractDataProvider {
             return;
         }
         hash<Qore::Pdf::PdfFontSpec> spec = cast<hash<Qore::Pdf::PdfFontSpec>>(font);
+        if (!spec.font_path.val() && spec.font_data) {
+            # a font given as data is probe-loaded as well
+            PdfWriter probe_writer();
+            probe_writer.addBlankPage();
+            PdfEditor probe_editor(probe_writer.saveToMemory());
+            probe_editor.drawText(0, " ", 0.0, 0.0, <Qore::Pdf::PdfTextStyle>{"font": spec}, 0.0, 0.0);
+            return;
+        }
         if (spec.font_path.val()) {
             PdfActionBase::checkCallerPaths({"font_path": spec.font_path}, ("font_path",));
             try {
                 ReadOnlyFile f(spec.font_path);
             } catch (hash<ExceptionInfo> ex) {
-                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED") {
+                if (ex.err == "FILESYSTEM-ACCESS-DENIED" || ex.err == "PERMISSION-DENIED"
+                        || PdfLimits::isStopError(ex.err)) {
                     rethrow;
                 }
                 throw "PDF-ERROR", sprintf("cannot read font file %y: %s", spec.font_path, ex.desc);

@@ -116,9 +116,16 @@ private:
     FPDF_DOCUMENT doc;
 };
 
+// Raises PDF-LIMIT-ERROR with the reason "too-large"
+static void pdf_limit_error(ExceptionSink* xsink, const char* msg) {
+    ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
+    arg->setKeyValue("reason", new QoreStringNode("too-large"), xsink);
+    xsink->raiseExceptionArg("PDF-LIMIT-ERROR", arg.release(), new QoreStringNode(msg));
+}
+
 // Internal helper: render a page from an already-loaded document
 static QoreHashNode* renderPageFromDoc(FPDF_DOCUMENT doc, int page_index, int dpi,
-        ExceptionSink* xsink) {
+        ExceptionSink* xsink, int64 max_pixels = 0) {
     int page_count = FPDF_GetPageCount(doc);
     if (page_index >= page_count) {
         pdf_error(xsink, "Page index out of range");
@@ -143,6 +150,11 @@ static QoreHashNode* renderPageFromDoc(FPDF_DOCUMENT doc, int page_index, int dp
     }
     int width_px = static_cast<int>(width);
     int height_px = static_cast<int>(height);
+    // the caller's limit on the bitmap, checked before it is allocated
+    if (max_pixels > 0 && static_cast<int64>(width_px) * height_px > max_pixels) {
+        pdf_limit_error(xsink, "the rendered page would exceed the bitmap limit");
+        return nullptr;
+    }
     PdfiumBitmapGuard bitmap(FPDFBitmap_Create(width_px, height_px, 1), &FPDFBitmap_Destroy);
     if (!bitmap) {
         pdf_error(xsink, "Failed to allocate rendered bitmap");
@@ -311,7 +323,7 @@ QoreHashNode* QorePdfRenderer::renderPage(const std::string& path, int page_inde
 }
 
 QoreHashNode* QorePdfRenderer::renderPageFromData(const BinaryNode* data, int page_index, int dpi,
-        ExceptionSink* xsink) {
+        ExceptionSink* xsink, int64 max_pixels) {
 #ifndef HAVE_PDFIUM
     pdf_error(xsink, "PDFium support is not available");
     return nullptr;
@@ -339,7 +351,7 @@ QoreHashNode* QorePdfRenderer::renderPageFromData(const BinaryNode* data, int pa
         return nullptr;
     }
 
-    return renderPageFromDoc(doc, page_index, dpi, xsink);
+    return renderPageFromDoc(doc, page_index, dpi, xsink, max_pixels);
 #endif
 }
 
@@ -405,5 +417,53 @@ QoreStringNode* QorePdfRenderer::extractTextFromData(const BinaryNode* data, int
     }
 
     return extractTextFromDoc(doc, page_index, xsink);
+#endif
+}
+
+QoreListNode* QorePdfRenderer::extractTextOfPagesFromData(const BinaryNode* data, int64 max_pages, int64 max_size,
+        ExceptionSink* xsink) {
+#ifndef HAVE_PDFIUM
+    pdf_error(xsink, "PDFium support is not available");
+    return nullptr;
+#else
+    if (!data || data->size() == 0) {
+        pdf_error(xsink, "binary data is empty");
+        return nullptr;
+    }
+
+    PdfiumLibraryGuard lib(xsink);
+    if (*xsink) {
+        return nullptr;
+    }
+    PdfiumDocGuard doc(FPDF_LoadMemDocument64(data->getPtr(), data->size(), nullptr));
+    if (!doc) {
+        pdf_error(xsink, "Failed to load PDF document from memory");
+        return nullptr;
+    }
+    int pages = FPDF_GetPageCount(doc);
+    if (max_pages > 0 && pages > max_pages) {
+        pdf_limit_error(xsink, "the document has more pages than the limit");
+        return nullptr;
+    }
+
+    ReferenceHolder<QoreListNode> rv(new QoreListNode(stringTypeInfo), xsink);
+    int64 size = 0;
+    for (int i = 0; i < pages; ++i) {
+        // the extraction of each page checks for a cancellation as well
+        SimpleRefHolder<QoreStringNode> text(extractTextFromDoc(doc, i, xsink));
+        if (*xsink) {
+            return nullptr;
+        }
+        size += text->size();
+        if (max_size > 0 && size > max_size) {
+            pdf_limit_error(xsink, "the text of the document exceeds the limit");
+            return nullptr;
+        }
+        rv->push(text.release(), xsink);
+        if (*xsink) {
+            return nullptr;
+        }
+    }
+    return rv.release();
 #endif
 }

@@ -69,6 +69,40 @@ public class PdfAddImageDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
+        # the files and locations are read here, as the calling code may read them; the document is decoded and
+        # encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("add-image", request, hash<auto> sub () {
+            hash<auto> child_request = PdfActionBase::childRequest(request);
+            if (child_request.image) {
+                child_request.image = PdfActionBase::imageForChild(child_request.image);
+            }
+            if (child_request.placements) {
+                child_request.placements = map PdfActionBase::imageForChild($1), child_request.placements;
+            }
+            return child_request;
+        });
+        *binary data = remove rv.data;
+        if (data) {
+            rv += PdfActionBase::makeEditorOutputResponse(data, request);
+        }
+        return cast<hash<PdfAddImageResponse>>(rv);
+    }
+
+    #! Runs the action on a request with data only; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfAddImageDataProvider provider();
+        return provider.computeImpl(request);
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    /** The document is returned as \c data in the result: the calling process writes it.
+    */
+    private hash<auto> computeImpl(hash<auto> req) {
+        hash<auto> request = req;
+        # the paths and locations in the request are the caller's input, also for the code that a host-created
+        # provider was lent to: refused before anything is read or written if that code is restricted (issue #8)
+
+
         @debug("adding images: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
@@ -126,7 +160,7 @@ public class PdfAddImageDataProvider inherits AbstractDataProvider {
         hash<PdfAddImageResponse> response();
         response.success = images_added > 0;
         if (images_added > 0) {
-            response += PdfActionBase::saveEditorOutput(editor, request);
+            response.data = editor.saveToMemory();
         }
         response.page_count = page_count;
         response.pages_modified = modified_pages.size();

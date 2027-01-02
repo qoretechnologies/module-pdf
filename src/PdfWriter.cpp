@@ -25,11 +25,17 @@
 
 #include "PdfWriter.h"
 #include "pdf-module.h"
+#include "PdfException.h"
 
 #include <vector>
 
 static void pdf_error(ExceptionSink* xsink, const char* msg) {
     xsink->raiseException("PDF-ERROR", "%s", msg);
+}
+
+static void pdf_error(ExceptionSink* xsink, const std::exception& e) {
+    const PoDoFo::PdfError* pe = dynamic_cast<const PoDoFo::PdfError*>(&e);
+    pdf_raise(xsink, e, pe && pe->GetCode() == PoDoFo::PdfErrorCode::OutOfMemory);
 }
 
 QorePdfWriter::QorePdfWriter() {
@@ -48,7 +54,7 @@ void QorePdfWriter::addBlankPage(double width, double height, ExceptionSink* xsi
         PoDoFo::Rect rect(0.0, 0.0, width, height);
         doc.GetPages().CreatePage(rect);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -80,7 +86,7 @@ void QorePdfWriter::addTextPage(const std::string& text, double width, double he
         painter.DrawText(text, 40.0, height - 60.0);
         painter.FinishDrawing();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -182,7 +188,7 @@ void QorePdfWriter::save(const std::string& path, ExceptionSink* xsink) {
     try {
         doc.Save(path.c_str());
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -200,7 +206,7 @@ BinaryNode* QorePdfWriter::saveToMemory(ExceptionSink* xsink) {
         result->append(buffer.data(), buffer.size());
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }

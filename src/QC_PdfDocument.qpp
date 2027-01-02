@@ -206,6 +206,44 @@ static PdfDocument PdfDocument::merge(list<string> inputs, *string password) [do
     return new QoreObject(QC_PDFDOCUMENT, getProgram(), holder.release());
 }
 
+//! Merges multiple PDF documents given as data into a single document
+/** No file is read: the inputs are the documents' data (see @ref pdflimits)
+
+    @param inputs the documents' data
+    @param password optional password for all inputs
+
+    @return a new PdfDocument containing all pages
+
+    @throw PDF-ERROR if any input cannot be read or the input list is invalid
+
+    @since %pdf 1.2
+*/
+static PdfDocument PdfDocument::mergeData(list<binary> inputs, *string password) [flags=NAMED_ARGS] {
+    if (!inputs || inputs->size() == 0) {
+        xsink->raiseException("PDF-ERROR", "Input list cannot be empty");
+        return QoreValue();
+    }
+    ReferenceHolder<QorePdfDocument> holder(QorePdfDocument::mergeData(inputs,
+        password ? password->c_str() : "", xsink), xsink);
+    if (*xsink || !holder) {
+        return QoreValue();
+    }
+    return new QoreObject(QC_PDFDOCUMENT, getProgram(), holder.release());
+}
+
+//! Returns each page of the document as a single-page PDF
+/** No file is written (see @ref pdflimits)
+
+    @return the data of each page's document, in page order
+
+    @throw PDF-ERROR if the document is not initialized or a page cannot be written
+
+    @since %pdf 1.2
+*/
+list<binary> PdfDocument::splitToData() {
+    return doc->splitToData(xsink);
+}
+
 //! Splits the document into single-page PDFs in the given directory
 /** The document's own data is split, also for a document loaded from data: no other file is read or written
 

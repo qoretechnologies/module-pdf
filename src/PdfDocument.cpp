@@ -25,6 +25,9 @@
 
 #include "PdfDocument.h"
 #include "pdf-module.h"
+#include "PdfException.h"
+
+#include <vector>
 
 #include <qpdf/QPDFAcroFormDocumentHelper.hh>
 #include <qpdf/QPDFObjectHandle.hh>
@@ -32,6 +35,10 @@
 
 static void pdf_error(ExceptionSink* xsink, const char* msg) {
     xsink->raiseException("PDF-ERROR", "%s", msg);
+}
+
+static void pdf_error(ExceptionSink* xsink, const std::exception& e) {
+    pdf_raise(xsink, e);
 }
 
 QoreListNode* QorePdfDocument::collectWarnings(QPDF& qpdf) {
@@ -63,7 +70,7 @@ QorePdfDocument::QorePdfDocument(const std::string& path, const std::string& pwd
         qpdf->processFile(path.c_str(), pwd.empty() ? nullptr : pwd.c_str());
         has_doc = true;
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -85,7 +92,7 @@ QorePdfDocument::QorePdfDocument(const BinaryNode* data, const std::string& pwd,
             data->size(), pwd.empty() ? nullptr : pwd.c_str());
         has_doc = true;
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -102,7 +109,7 @@ int QorePdfDocument::pageCount(ExceptionSink* xsink) {
         QPDFPageDocumentHelper pdh(*qpdf);
         return static_cast<int>(pdh.getAllPages().size());
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return 0;
     }
 }
@@ -143,7 +150,7 @@ QoreHashNode* QorePdfDocument::getMetadata(ExceptionSink* xsink) {
         QPDFObjectHandle info = qpdf->getTrailer().getKey("/Info");
         return buildMetadataHash(info, xsink);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -188,7 +195,7 @@ void QorePdfDocument::setMetadata(const QoreHashNode* metadata, ExceptionSink* x
         applyMetadata(metadata, info, xsink);
         qpdf->getTrailer().replaceKey("/Info", info);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -214,7 +221,7 @@ void QorePdfDocument::save(const std::string& path, ExceptionSink* xsink) {
         QPDFWriter writer(*qpdf, path.c_str());
         writer.write();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -238,7 +245,7 @@ BinaryNode* QorePdfDocument::toData(ExceptionSink* xsink) {
         result->append(buf->getBuffer(), buf->getSize());
         return result.release();
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -273,7 +280,7 @@ void QorePdfDocument::rotatePages(const QoreListNode* pages, int degrees, Except
             page_obj.replaceKey("/Rotate", QPDFObjectHandle::newInteger(degrees));
         }
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
     }
 }
 
@@ -347,7 +354,7 @@ QorePdfDocument* QorePdfDocument::merge(const QoreListNode* inputs, const std::s
 
         return new QorePdfDocument(std::move(out_qpdf));
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -412,7 +419,102 @@ QorePdfDocument* QorePdfDocument::mergeWithWarnings(const QoreListNode* inputs, 
 
         return new QorePdfDocument(std::move(out_qpdf));
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
+        return nullptr;
+    }
+}
+
+//! Returns the data that a QPDF writer wrote to memory
+static BinaryNode* write_to_memory(QPDF& doc) {
+    QPDFWriter writer(doc);
+    writer.setOutputMemory();
+    writer.write();
+    // QPDF transfers ownership of its output buffer to the caller.
+    auto buf = writer.getBufferSharedPointer();
+    SimpleRefHolder<BinaryNode> result(new BinaryNode);
+    result->append(buf->getBuffer(), buf->getSize());
+    return result.release();
+}
+
+QorePdfDocument* QorePdfDocument::mergeData(const QoreListNode* inputs, const std::string& pwd,
+        ExceptionSink* xsink) {
+    if (!inputs || inputs->size() == 0) {
+        pdf_error(xsink, "Input list cannot be empty");
+        return nullptr;
+    }
+    if (qore_check_cancel(xsink, "PDF document merge")) {
+        return nullptr;
+    }
+    try {
+        // The inputs and their QPDF objects stay alive until the merged document is written: QPDF reads the data of
+        // the copied pages from them when it writes, and a document loaded from memory reads the caller's buffer.
+        std::vector<std::unique_ptr<QPDF>> sources;
+        auto out_qpdf = std::make_unique<QPDF>();
+        out_qpdf->emptyPDF();
+        QPDFPageDocumentHelper out_pdh(*out_qpdf);
+        QPDFAcroFormDocumentHelper forms(*out_qpdf);
+        for (size_t i = 0; i < inputs->size(); ++i) {
+            if (qore_check_cancel(xsink, "PDF document merge")) {
+                return nullptr;
+            }
+            QoreValue val = inputs->retrieveEntry(i);
+            if (val.getType() != NT_BINARY) {
+                pdf_error(xsink, "Input list must contain binary data");
+                return nullptr;
+            }
+            const BinaryNode* data = val.get<const BinaryNode>();
+            if (!data->size()) {
+                pdf_error(xsink, "binary data is empty");
+                return nullptr;
+            }
+            sources.push_back(std::make_unique<QPDF>());
+            QPDF& in_qpdf = *sources.back();
+            in_qpdf.setSuppressWarnings(true);
+            in_qpdf.processMemoryFile("memory", reinterpret_cast<const char*>(data->getPtr()), data->size(),
+                pwd.empty() ? nullptr : pwd.c_str());
+            appendDocument(*out_qpdf, out_pdh, forms, in_qpdf, i == 0);
+        }
+        // the merged document is written while its sources are alive, and loaded again from its own data
+        SimpleRefHolder<BinaryNode> merged(write_to_memory(*out_qpdf));
+        ReferenceHolder<QorePdfDocument> rv(new QorePdfDocument(*merged, "", xsink), xsink);
+        if (*xsink) {
+            return nullptr;
+        }
+        return rv.release();
+    } catch (const std::exception& e) {
+        pdf_error(xsink, e);
+        return nullptr;
+    }
+}
+
+QoreListNode* QorePdfDocument::splitToData(ExceptionSink* xsink) {
+    if (!has_doc) {
+        pdf_error(xsink, "document not initialized");
+        return nullptr;
+    }
+    if (qore_check_cancel(xsink, "PDF document split")) {
+        return nullptr;
+    }
+    try {
+        ReferenceHolder<QoreListNode> outputs(new QoreListNode(binaryTypeInfo), xsink);
+        QPDFPageDocumentHelper pdh(*qpdf);
+        auto pages = pdh.getAllPages();
+        for (size_t i = 0; i < pages.size(); ++i) {
+            if (qore_check_cancel(xsink, "PDF document split")) {
+                return nullptr;
+            }
+            QPDF out_qpdf;
+            out_qpdf.emptyPDF();
+            QPDFPageDocumentHelper out_pdh(out_qpdf);
+            out_pdh.addPage(pages[i], false);
+            outputs->push(write_to_memory(out_qpdf), xsink);
+            if (*xsink) {
+                return nullptr;
+            }
+        }
+        return outputs.release();
+    } catch (const std::exception& e) {
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -440,7 +542,7 @@ QoreListNode* QorePdfDocument::split(const std::string& input, const std::string
         in_qpdf.processFile(input.c_str(), nullptr);
         return splitPages(in_qpdf, output_dir, prefix, smh, xsink);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -465,7 +567,7 @@ QoreListNode* QorePdfDocument::splitTo(const std::string& output_dir, const std:
     try {
         return splitPages(*qpdf, output_dir, prefix, smh, xsink);
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return nullptr;
     }
 }
@@ -563,7 +665,7 @@ QoreListNode* QorePdfDocument::splitWithWarnings(const std::string& input, const
 
         return outputs;
     } catch (const std::exception& e) {
-        pdf_error(xsink, e.what());
+        pdf_error(xsink, e);
         return outputs;
     }
 }

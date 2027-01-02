@@ -67,25 +67,37 @@ public class PdfRotatePagesDataProvider inherits AbstractDataProvider {
 
         PdfActionBase::validateOutputRequired(request);
 
-        @debug("rotating pages: input_path=%y location=%y has_data=%y pages=%y degrees=%d",
+        @debug("rotating pages: input_path=%y location=%y has_data=%y pages=%y degrees=%y",
             request.input_path, request.location, exists request.data,
             request.pages, request.degrees);
 
-        PdfDocument doc = PdfActionBase::loadDocument(request);
-        doc.rotatePages(request.pages, request.degrees);
+        # the document is decoded and encoded in a child process with limits (see PdfLimits)
+        hash<auto> rv = PdfActionBase::runLimited("rotate", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
-        binary pdf_data = doc.toData();
-        hash<auto> output = PdfActionBase::makeOutputResponse(pdf_data, request);
+        hash<auto> output = PdfActionBase::makeOutputResponse(rv.data, request);
 
         hash<PdfRotatePagesResponse> response();
         response.success = True;
         response += output;
-        response.page_count = doc.pageCount();
-        response.warnings = doc.getWarnings();
+        response.page_count = rv.page_count;
+        response.warnings = rv.warnings;
 
-        @debug("rotation complete: pages=%d", response.page_count);
+        @debug("pages rotated: pages=%d", response.page_count);
 
         return response;
+    }
+
+    #! Runs the action on a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfDocument doc = PdfActionBase::loadDocument(request);
+        doc.rotatePages(request.pages, request.degrees);
+        return {
+            "data": doc.toData(),
+            "page_count": doc.pageCount(),
+            "warnings": doc.getWarnings(),
+        };
     }
 }
 }

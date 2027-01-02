@@ -188,6 +188,13 @@ hashdecl Qore::Pdf::PdfFontSpec {
     */
     *string font_path;
 
+    //! The contents of a custom TrueType/OpenType font file (alternative to \c font_path)
+    /** Used when \c font_path is not given.
+
+        @since %pdf 1.2
+    */
+    *binary font_data;
+
     //! Enable bold style
     *bool bold;
 

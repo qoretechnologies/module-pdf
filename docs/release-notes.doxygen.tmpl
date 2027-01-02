@@ -1,5 +1,20 @@
 /** @page pdfreleasenotes Release Notes
 
+    @section pdf_1_2_0 pdf Module Version 1.2.0
+    - the actions of \c PdfDataProvider do their PDF work in a child process with limits on memory and time; the
+      \c PdfDataProvider module now requires the \c process module (see @ref pdflimits)
+    - new @ref PdfDataProvider::PdfLimits::extractText() "PdfLimits::extractText()" returns the text of every page of
+      a document, with the same limits
+    - new @ref Qore::Pdf::PdfDocument::mergeData() "PdfDocument::mergeData()" and
+      @ref Qore::Pdf::PdfDocument::splitToData() "PdfDocument::splitToData()" merge and split documents in memory
+    - new @ref Qore::Pdf::PdfRenderer::extractTextOfPagesFromData() "PdfRenderer::extractTextOfPagesFromData()" returns
+      the text of every page and opens the document once
+    - @ref Qore::Pdf::PdfRenderer::renderPageFromData() "PdfRenderer::renderPageFromData()" takes a \c max_pixels
+      limit, and @ref Qore::Pdf::PdfFontSpec "PdfFontSpec" a \c font_data font
+    - an \c output_path or \c input_path of \c "0" is used as a path by every action
+    - an allocation failure in the PDF libraries raises \c MEMORY-ALLOCATION-ERROR in the PDF classes, not
+      \c PDF-ERROR
+
     @section pdf_1_1_1 pdf Module Version 1.1.1
     - the module reports its version
 

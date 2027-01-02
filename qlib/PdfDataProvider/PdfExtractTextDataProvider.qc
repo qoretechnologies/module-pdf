@@ -76,20 +76,26 @@ public class PdfExtractTextDataProvider inherits AbstractDataProvider {
         @debug("extracting text: input_path=%y location=%y has_data=%y page=%d",
             request.input_path, request.location, exists request.data, request.page_index);
 
-        string text;
-        if (request.input_path) {
-            text = PdfRenderer::extractText(request.input_path, request.page_index);
-        } else {
-            binary pdf_data = PdfActionBase::getRendererData(request);
-            text = PdfRenderer::extractTextFromData(pdf_data, request.page_index);
-        }
-
+        # the document is decoded in a child process with limits (see PdfLimits)
         hash<PdfExtractTextResponse> response();
-        response.text = text;
+        response.text = PdfActionBase::runLimited("extract-text", request, hash<auto> sub () {
+            # data are taken before a location, as before (see PdfActionBase::inputData())
+            return PdfActionBase::childRequest(request, "location", True);
+        });
 
-        @debug("text extracted: length=%d", text.size());
+        @debug("text extracted: length=%d", response.text.size());
 
         return response;
+    }
+
+    #! Returns the text of a page of a document given as data; runs in the child process (see PdfLimits)
+    static string compute(hash<auto> request) {
+        string text = PdfRenderer::extractTextFromData(PdfActionBase::getRendererData(request), request.page_index);
+        if (text.size() > PdfLimits::MaxText) {
+            PdfLimits::refuse(PdfLimits::ReasonTooLarge, sprintf("the text of the page exceeds %d bytes",
+                PdfLimits::MaxText));
+        }
+        return text;
     }
 }
 }

@@ -69,22 +69,40 @@ public class PdfMergeDocumentDataProvider inherits AbstractDataProvider {
             throw "PDF-ERROR", "inputs must contain at least one PDF";
         }
 
-        @debug("merging documents: input_count=%d output_path=%y output_location=%y",
+        @debug("merging documents: inputs=%d output_path=%y output_location=%y",
             request.inputs.size(), request.output_path, request.output_location);
 
-        PdfDocument merged = PdfDocument::merge(request.inputs, request.password);
-        binary pdf_data = merged.toData();
-        hash<auto> output = PdfActionBase::makeOutputResponse(pdf_data, request);
+        # the input files are read here, and merged in a child process with limits (see PdfLimits)
+        # their sizes are counted together first, and they are read before the operation waits for a place
+        hash<auto> rv = PdfActionBase::runLimited("merge", request, hash<auto> sub () {
+            list<binary> inputs = ();
+            foreach string path in (request.inputs) {
+                push inputs, PdfActionBase::readInputFile(path);
+            }
+            return {"inputs": inputs, "password": request.password};
+        });
+
+        hash<auto> output = PdfActionBase::makeOutputResponse(rv.data, request);
 
         hash<PdfMergeDocumentResponse> response();
         response.success = True;
         response += output;
-        response.page_count = merged.pageCount();
-        response.warnings = merged.getWarnings();
+        response.page_count = rv.page_count;
+        response.warnings = rv.warnings;
 
-        @debug("merge complete: pages=%d size=%d", response.page_count, response.size);
+        @debug("documents merged: pages=%d", response.page_count);
 
         return response;
+    }
+
+    #! Merges documents given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        PdfDocument merged = PdfDocument::mergeData(request.inputs, request.password);
+        return {
+            "data": merged.toData(),
+            "page_count": merged.pageCount(),
+            "warnings": merged.getWarnings(),
+        };
     }
 }
 }

@@ -92,19 +92,17 @@ public class PdfGetEncryptionInfoDataProvider inherits AbstractDataProvider {
         @debug("getting encryption info: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        hash<auto> info;
-        if (request.input_path) {
-            # Use static method directly for file path input
-            info = PdfEditor::getEncryptionInfo(request.input_path, request.password);
-        } else {
-            # data and location inputs are read in memory: no temporary file is written (issue #10)
-            binary pdf_data = PdfActionBase::getRendererData(request);
-            info = PdfEditor::getEncryptionInfoFromData(pdf_data, request.password);
-        }
+        # data and location inputs are read in memory: no temporary file is written (issue #10); the document is
+        # decoded in a child process with limits (see PdfLimits)
+        return PdfActionBase::runLimited("get-encryption-info", request, hash<auto> sub () {
+            # data are taken before a location, as before (see PdfActionBase::inputData())
+            return PdfActionBase::childRequest(request, "location", True);
+        });
+    }
 
-        @debug("encryption info: encrypted=%y algorithm=%y", info.encrypted, info.algorithm);
-
-        return info;
+    #! Returns the encryption information of a document given as data; runs in the child process (see PdfLimits)
+    static hash<auto> compute(hash<auto> request) {
+        return PdfEditor::getEncryptionInfoFromData(PdfActionBase::getRendererData(request), request.password);
     }
 }
 }

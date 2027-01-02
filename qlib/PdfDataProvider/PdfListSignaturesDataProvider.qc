@@ -90,17 +90,24 @@ public class PdfListSignaturesDataProvider inherits AbstractDataProvider {
         @debug("listing signatures: input_path=%y location=%y has_data=%y",
             request.input_path, request.location, exists request.data);
 
-        PdfEditor editor = PdfActionBase::loadEditor(request);
-        list<hash<auto>> signatures = editor.getSignatures();
+        # the document is decoded in a child process with limits (see PdfLimits)
+        list<hash<auto>> signatures = PdfActionBase::runLimited("list-signatures", request, hash<auto> sub () {
+            return PdfActionBase::childRequest(request);
+        });
 
         hash<PdfListSignaturesResponse> response();
         response.success = True;
         response.signatures = signatures;
         response.signature_count = signatures.size();
 
-        @debug("signatures found: count=%d", response.signature_count);
+        @debug("signatures listed: count=%d", response.signature_count);
 
         return response;
+    }
+
+    #! Returns the signatures of a document given as data; runs in the child process (see PdfLimits)
+    static list<hash<auto>> compute(hash<auto> request) {
+        return PdfActionBase::loadEditor(request).getSignatures();
     }
 }
 }

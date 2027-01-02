@@ -96,3 +96,36 @@ cmake -S "$module_src" -B "$work/module-build" -DREQUIRE_PDFIUM=ON \
   -DPDFIUM_LIBRARY="$prefix/lib/libpdfium-qore148.dylib"
 cmake --build "$work/module-build"
 ```
+
+## Fedora / RPM
+
+The RPM recipe under `packaging/pdfium/rpm/` builds `libpdfium-qore148` and
+`libpdfium-qore-devel` (providing `pkgconfig(pdfium-qore) = 148.0.7778`) from
+the same pinned source archive and feature scope as the Debian package. No
+network access is needed during `rpmbuild`.
+
+Prepare the reproducible source archive (network access is needed only when
+the source cache is empty), copy the recipe inputs into `SOURCES/`, and build:
+
+```sh
+module_src="$PWD"
+rpmtop=$(mktemp -d)
+mkdir -p "$rpmtop"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+python3 packaging/pdfium/repack.py --cache /path/to/pdfium-cache --output "$rpmtop/repack"
+cp "$rpmtop/repack/qore-pdfium_148.0.7778+ds.orig.tar.xz" "$rpmtop/SOURCES/"
+cp "$module_src/packaging/pdfium/rpm/build.py" \
+   "$module_src/packaging/pdfium/rpm/fedora-shared-library.patch" \
+   "$module_src/packaging/pdfium/debian/tests/api.c" \
+   "$module_src/packaging/pdfium/debian/copyright" \
+   "$rpmtop/SOURCES/"
+cp "$module_src/packaging/pdfium/rpm/qore-pdfium.spec" "$rpmtop/SPECS/"
+rpmbuild --define "_topdir $rpmtop" --define "_smp_build_ncpus 8" -ba "$rpmtop/SPECS/qore-pdfium.spec"
+```
+
+On Fedora, `openjpeg-devel` provides `pkgconfig(libopenjp2)` and
+`zlib-ng-compat-devel` provides `pkgconfig(zlib)`. The build uses system Clang
+(`%global toolchain clang`, `clang_base_path="/usr"`), detects the installed
+Clang major version and `compiler-rt` runtime directory automatically, links
+with the system linker (`use_lld=false`; set `RPM_USE_LLD=true` to use `lld`),
+and installs PDFium and bundled third-party license notices into `%license`.
+Build and test natively on `x86_64` and `aarch64`.

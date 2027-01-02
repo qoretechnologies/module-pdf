@@ -122,22 +122,6 @@ public class PdfSignDataProvider inherits AbstractDataProvider {
             }
         }
 
-        # Get certificate data
-        binary certificate_data;
-        if (request.certificate_data) {
-            certificate_data = request.certificate_data;
-        } else {
-            certificate_data = ReadOnlyFile::readBinaryFile(request.certificate_path);
-        }
-
-        # Get private key data
-        binary private_key_data;
-        if (request.private_key_data) {
-            private_key_data = request.private_key_data;
-        } else {
-            private_key_data = ReadOnlyFile::readBinaryFile(request.private_key_path);
-        }
-
         # Determine output path
         string output_path = request.output_path ?? request.input_path;
 
@@ -145,33 +129,35 @@ public class PdfSignDataProvider inherits AbstractDataProvider {
             request.input_path, output_path, request.field_name,
             request.hash_algorithm ?? PdfHashAlgorithm::Sha256);
 
-        PdfEditor editor(request.input_path, request.password);
-
-        # Build options hash
-        hash<auto> sign_options;
-        if (request.signer_name) {
-            sign_options.signer_name = request.signer_name;
-        }
-        if (request.reason) {
-            sign_options.reason = request.reason;
-        }
-        if (request.location) {
-            sign_options.location = request.location;
-        }
-        if (request.hash_algorithm) {
-            sign_options.hash_algorithm = request.hash_algorithm;
-        }
-
-        # Sign the document
-        editor.signDocument(request.field_name, certificate_data, private_key_data,
-            request.key_password, sign_options);
+        # the document is read here, and signed in a child process with limits (see PdfLimits)
+        binary pdf_data = PdfActionBase::runLimited("sign", request, hash<auto> sub () {
+            # the certificate and key files are read here as well, before the operation waits for a place
+            binary certificate_data = request.certificate_data
+                ? request.certificate_data
+                : PdfActionBase::readFileForChild(request.certificate_path, "certificate");
+            binary private_key_data = request.private_key_data
+                ? request.private_key_data
+                : PdfActionBase::readFileForChild(request.private_key_path, "private key");
+            return {
+                "data": PdfActionBase::readInputFile(request.input_path),
+                "password": request.password,
+                "field_name": request.field_name,
+                "certificate_data": certificate_data,
+                "private_key_data": private_key_data,
+                "key_password": request.key_password,
+                "signer_name": request.signer_name,
+                "reason": request.reason,
+                "location": request.location,
+                "hash_algorithm": request.hash_algorithm,
+            };
+        });
 
         # Save the document
         if (output_path == request.input_path) {
             # atomic overwrite with a new temporary file (module-pdf#10)
-            PdfActionBase::replaceFile(output_path, editor.saveToMemory());
+            PdfActionBase::replaceFile(output_path, pdf_data);
         } else {
-            editor.save(output_path);
+            PdfActionBase::writeBinaryFile(output_path, pdf_data);
         }
 
         hash<PdfSignResponse> response();
@@ -183,6 +169,24 @@ public class PdfSignDataProvider inherits AbstractDataProvider {
         @debug("signing complete: size=%d", response.size);
 
         return response;
+    }
+
+    #! Signs a document given as data and returns the signed document; runs in the child process (see PdfLimits)
+    static binary compute(hash<auto> request) {
+        PdfEditor editor(request.data, request.password);
+
+        # Build options hash
+        hash<auto> sign_options;
+        foreach string key in (("signer_name", "reason", "location", "hash_algorithm")) {
+            if (request{key}) {
+                sign_options{key} = request{key};
+            }
+        }
+
+        # Sign the document
+        editor.signDocument(request.field_name, request.certificate_data, request.private_key_data,
+            request.key_password, sign_options);
+        return editor.saveToMemory();
     }
 }
 }
